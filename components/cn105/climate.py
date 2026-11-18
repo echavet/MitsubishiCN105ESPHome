@@ -612,7 +612,14 @@ CONFIG_SCHEMA = (
     .extend(cv.COMPONENT_SCHEMA)
 )
 
-CONFIG_SCHEMA = cv.All(CONFIG_SCHEMA, validate_lossnay_config)
+def validate_auto_band_control(config):
+    supports = config.get(CONF_SUPPORTS, {})
+    if supports.get(CONF_AUTO_BAND_CONTROL, False) and not supports.get(CONF_DUAL_SETPOINT, False):
+        raise cv.Invalid("supports.auto_band_control requires supports.dual_setpoint: true")
+    return config
+
+
+CONFIG_SCHEMA = cv.All(CONFIG_SCHEMA, validate_lossnay_config, validate_auto_band_control)
 
 
 @coroutine
