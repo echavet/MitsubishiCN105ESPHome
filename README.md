@@ -353,7 +353,9 @@ With `supports.dual_setpoint: true`, opt into `supports.auto_band_control: true`
 on heads where AUTO_HEAT and AUTO_COOL identify the actual direction. In HEAT_COOL,
 the head stays in hardware AUTO inside the band and targets the heating or cooling edge.
 Before the first direction, or after direction reports stop for at least one minute
-and three poll intervals, it uses the midpoint. At 0.5 °C beyond an edge it can switch
+and three poll intervals, it uses the midpoint. After a reboot or reconnect it keeps
+the mode and setpoint the head reports until the first direction report of the new
+session, for at most that same interval. At 0.5 °C beyond an edge it can switch
 to explicit HEAT or COOL. After the room recovers it returns to AUTO following a
 10-minute minimum dwell. Editing the band can release the dwell early. The option
 defaults to false. Some models use the AUTO byte for engagement instead of direction

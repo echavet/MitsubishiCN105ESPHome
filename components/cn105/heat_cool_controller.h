@@ -80,6 +80,7 @@ class HeatCoolController {
         direction_ = direction;
         if (direction != AutoDirection::UNKNOWN) last_edge_ = direction;
         last_report_ms_ = now;
+        awaiting_direction_ = false;
     }
 
     // A normal SET ACK is shared with other CN105 operations. A settings reply
@@ -100,13 +101,19 @@ class HeatCoolController {
         switched_ms_ = now;
         last_command_ms_ = now;
         last_target_ = target;
+        // The settings reply precedes the 0x09 reply of the same poll. Deciding without
+        // the direction would move an in-band AUTO setpoint to the midpoint, or leave a
+        // working AUTO for an explicit mode, and take it back one poll later.
+        awaiting_direction_ = true;
+        last_report_ms_ = now;
     }
 
     std::optional<HeatCoolCommand> update(float room, float low, float high, const char *reported_mode,
                                           bool pending, bool user_command, uint32_t now, uint32_t poll_ms) {
         expire_direction(now, poll_ms);
         if (!std::isfinite(low) || !std::isfinite(high) || low > high) return std::nullopt;
-        if (!user_command && (pending || reported_mode == nullptr || !std::isfinite(room))) return std::nullopt;
+        if (!user_command && (pending || awaiting_direction_ || reported_mode == nullptr || !std::isfinite(room)))
+            return std::nullopt;
 
         if (!user_command && !std::isnan(expected_target_)) {
             if (now - last_command_ms_ < REASSERT_MS) return std::nullopt;
@@ -145,12 +152,14 @@ class HeatCoolController {
         const uint32_t age = now - last_report_ms_;
         if (age >= DIRECTION_TIMEOUT_MS && age / 3 >= poll_ms) {
             direction_ = last_edge_ = AutoDirection::UNKNOWN;
+            awaiting_direction_ = false;
         }
     }
 
     HeatCoolDrive drive_ = HeatCoolDrive::NONE;
     AutoDirection direction_ = AutoDirection::UNKNOWN;
     AutoDirection last_edge_ = AutoDirection::UNKNOWN;
+    bool awaiting_direction_ = false;  // adopted a running drive, no 0x09 reply since
     uint32_t last_report_ms_ = 0;
     uint32_t switched_ms_ = 0;
     uint32_t last_command_ms_ = 0;

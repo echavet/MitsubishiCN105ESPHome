@@ -156,7 +156,39 @@ TEST_F(HeatCoolControllerTest, RebootAdoptsRunningModeAndDisconnectClearsDirecti
     EXPECT_FALSE(update());
     controller.adopt("AUTO", 23, now);
     reported = "AUTO";
+    EXPECT_FALSE(update());
+    report_direction(0x00);
     expect_command(HeatCoolDrive::AUTO, 22);
+}
+
+TEST_F(HeatCoolControllerTest, AdoptedAutoKeepsItsEdgeUntilTheDirectionOfThatPollArrives) {
+    // Reconnect while AUTO heats toward the low edge with the room still below it.
+    room = 20.4f;
+    controller.adopt("AUTO", low, now);
+    EXPECT_FALSE(update());
+    report_direction(0x02);
+    EXPECT_FALSE(update());
+    EXPECT_EQ(controller.drive(), HeatCoolDrive::AUTO);
+
+    // The same reconnect with AUTO cooling asks for explicit HEAT once that is known.
+    controller = {};
+    controller.adopt("AUTO", low, now);
+    EXPECT_FALSE(update());
+    report_direction(0x01);
+    expect_command(HeatCoolDrive::HEAT, low);
+}
+
+TEST_F(HeatCoolControllerTest, AdoptedDriveStopsWaitingWhenNoDirectionIsReported) {
+    controller.adopt("AUTO", low, now);
+    now += 59999;
+    EXPECT_FALSE(update());
+    ++now;
+    expect_command(HeatCoolDrive::AUTO, 22);
+
+    // A band edit is never held back.
+    controller = {};
+    controller.adopt("AUTO", low, now);
+    expect_command(HeatCoolDrive::AUTO, 22, true);
 }
 TEST_F(HeatCoolControllerTest, StaleDirectionCannotSuppressAnOutOfBandRequest) {
     report_direction(0x02);
