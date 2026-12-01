@@ -70,6 +70,7 @@ Units tested by project contributors include:
 - `MSZ-AP20VGK`, `MSZ-AP25VGK`, `MSZ-AP35VGK`, `MSZ-AP42VGK`, `MSZ-AP50VGK`
 - `MSZ-AP35VGD2` (https://github.com/MitsubishiCN105ESPHome/MitsubishiCN105ESPHome/discussions/254)
 - `MSZ-AY` series (e.g. `MSZ-AY20`, `MSZ-AY25`, `MSZ-AY35`, `MSZ-AY42`, `MSZ-AY50`)
+- `MSZ-AP80VGD` (https://github.com/echavet/MitsubishiCN105ESPHome/discussions/792)
 - `MSZ-EF` series (e.g. `MSZ-EF09NA`, `MSZ-EF15NA`, `MSZ-EF42VE`, `MSZ-EF50VE`)
 - `MSZ-FHxxNA`
 - `MSZ-FSxxNA`
