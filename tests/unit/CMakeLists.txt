@@ -36,6 +36,7 @@ add_executable(cn105_tests
     test_types.cpp
     test_calculate_temp.cpp
     test_real_frames.cpp
+    test_left_vane.cpp
     test_lossnay.cpp
     test_profiles.cpp
     test_frame_parser.cpp

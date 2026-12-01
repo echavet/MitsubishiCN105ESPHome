@@ -4,6 +4,7 @@
 #include "heatpumpFunctions.h"
 #include "localization.h"
 #include <cmath>
+#include <cstring>
 #include "esphome/components/climate/climate_mode.h"
 
 namespace esphome::cn105 {
@@ -134,6 +135,31 @@ struct HeatPumpProtocol {
         if (wanted.circulator > -1 && static_cast<bool>(wanted.circulator) != current.circulator) {
             packet[19] = wanted.circulator ? 1 : 0; packet[7] |= RUN_STATE_PACKET_2[3];
         }
+    }
+    // Index of a LEFT vane position string (LEFT_VANE_MAP), or -1 if unknown.
+    static int left_vane_index(const char* setting) {
+        return cn105_protocol::lookup_index(LEFT_VANE_MAP, 7, setting);
+    }
+    // Build the complete 22-byte SET frame for the independent LEFT vertical vane
+    // (subtype 0x33), header and trailing checksum included. The left vane lives
+    // in its own frame; the main 0x01 SET carries only the right vane:
+    //   payload[0]=0x33 (subtype), payload[1] bit 0x02 (left-vane present),
+    //   payload[4]=<left-vane byte>, payload[15]=0x41 (command-origin marker).
+    // payload index N maps to raw packet offset N+5. `device_id` is placed at
+    // offset 3 (0x30 on the units tested so far). Returns false and leaves the
+    // buffer untouched for an unknown position.
+    static bool encode_left_vane(uint8_t* packet, const char* setting, uint8_t device_id = HEATPUMP_PROFILE) {
+        const int index = left_vane_index(setting);
+        if (index < 0) return false;
+        std::memset(packet, 0, PACKET_LEN);
+        std::memcpy(packet, HEADER, 5);   // 0xfc 0x41 0x01 0x30 0x10 (canonical SET header)
+        packet[3] = device_id;            // profile id at offset 3
+        packet[5] = 0x33;                 // payload[0]: subtype (left vane)
+        packet[6] = 0x02;                 // payload[1]: control bit = left vane present
+        packet[9] = LEFT_VANE[index];     // payload[4]: left-vane position byte
+        packet[20] = 0x41;                // payload[15]: command-origin marker (local)
+        packet[21] = cn105_protocol::checksum(packet, 21);
+        return true;
     }
     static float calculate_temperature_setting(float setting, bool encoding_b, bool special_table = false) {
         if (special_table) {

@@ -241,6 +241,8 @@ climate:
       name: Compressor frequency (clim Sejour)    
     vertical_vane_select:
       name: Orientation de la Vane Verticale
+    left_vane_select:
+      name: Orientation de la Vane Verticale Gauche
     horizontal_vane_select:
       name: Orientation de la Vane Horizontale
     isee_sensor:

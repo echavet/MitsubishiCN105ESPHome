@@ -1315,12 +1315,26 @@ climate:
 
 #### Dual vertical vanes (left/right)
 
-Some units (e.g. MSZ-LN, MSZ-FH, MSZ-EF) have separate left and right vertical vanes, and the IR remote can set each side on its own. Over CN105 this is not possible today: the vertical vane setting moves both sides together, and no packet is known that sets one side only.
+Some units (e.g. MSZ-FS, MSZ-LN, MSZ-FH, MSZ-EF) have separate left and right vertical vanes, and the IR remote can set each side on its own. The main `0x01` settings frame only carries the **right** vane (and moving the left vane with the remote changes nothing in the settings reply; see the [mUART notes](https://muart-group.github.io/developer/it-protocol/) and [Tasmota's MSZ-LN test](https://github.com/arendst/Tasmota/pull/25027)). The **left** vane can, however, be driven through its own subtype `0x33` SET frame. Enable it with the optional `left_vane_select`:
 
-- The [mUART protocol docs](https://muart-group.github.io/developer/it-protocol/) state that both vanes update in sync and there is no known way to set them separately.
-- [Tasmota tested an MSZ-LN](https://github.com/arendst/Tasmota/pull/25027): the vane byte in the settings reply follows the right vane only, and moving the left vane with the remote changes nothing in that reply.
+```yaml
+climate:
+  - platform: cn105
+    name: "My Heat Pump"
+    # ... your existing config ...
+    vertical_vane_select:   # RIGHT vane (existing)
+      name: Vane Right
+    left_vane_select:       # LEFT vane (independent, subtype 0x33)
+      name: Vane Left
+```
 
-`vane_type: split_vertical` is accepted for now, but it has no effect and ESPHome prints a warning when it is used. If you have a dual vertical vane unit and want to help, turn on [raw packet logging](#raw-packet-logging), move each vane with the remote, and share the logs in [Issue #505](https://github.com/echavet/MitsubishiCN105ESPHome/issues/505).
+`left_vane_select` offers the same positions as the right vane: `AUTO`, `↑↑`, `↑`, `—`, `↓`, `↓↓`, `SWING`.
+
+**Read-back:** the unit never reports the left vane in any polled frame, so the select reflects the **last commanded value only**. It does not resync if the vane is moved with the IR remote.
+
+**Tested on:** MSZ-FS18NA (ESPHome 2026.11.1): all seven positions emit the expected `0x33` frame, the unit ACKs each, and the left and right vanes were confirmed moving to independent positions. On an **MSZ-FS12NA-U1**, [@artburkart](https://github.com/artburkart) found this frame is not acknowledged and the vane does not move, both in an earlier [#727](https://github.com/MitsubishiCN105ESPHome/MitsubishiCN105ESPHome/issues/727) test and on a retry with this exact frame (`0x41` marker included), while ordinary `0x01` vane SETs on the same unit are acked normally. Left-vane support therefore appears to be model-dependent.
+
+`vane_type: split_vertical` is unrelated to this option: it is still accepted for backward compatibility but has no effect. If you have a dual vertical vane unit and want to help, turn on [raw packet logging](#raw-packet-logging), move each vane with the remote, and share the logs in [Issue #505](https://github.com/MitsubishiCN105ESPHome/MitsubishiCN105ESPHome/issues/505).
 
 ## Comparison with ESPHome Native `mitsubishi_cn105`
 

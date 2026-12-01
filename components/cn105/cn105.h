@@ -79,7 +79,6 @@ namespace esphome {
         void set_horizontal_vane_select(VaneOrientationSelect* horizontal_vane_select, const std::vector<std::string>& options = {});
         void set_airflow_control_select(VaneOrientationSelect* airflow_control_select);
         void set_left_vane_select(VaneOrientationSelect* left_vane_select);
-        void sendLeftVane(const char* setting);
         void set_compressor_frequency_sensor(esphome::sensor::Sensor* compressor_frequency_sensor);
         void set_compressor_frequency_report_when_idle(bool value);
         void set_target_humidity_sensor(esphome::sensor::Sensor* target_humidity_sensor);
@@ -420,6 +419,8 @@ namespace esphome {
 
         void checkPendingWantedSettings();
         void checkPendingWantedRunStates();
+        void checkPendingWantedLeftVane();
+        void sendLeftVane();
 
 
         //void statusChanged();
@@ -450,6 +451,7 @@ namespace esphome {
         wantedHeatpumpSettings wantedSettings{};
         heatpumpRunStates currentRunStates{};
         wantedHeatpumpRunStates wantedRunStates{};
+        wantedHeatpumpLeftVane wantedLeftVane{};
         cycleManagement loopCycle{};
 
         // Orchestrateur des requêtes INFO

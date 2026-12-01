@@ -1,4 +1,5 @@
 #include "cn105.h"
+#include "heatpump_profile_protocol.h"
 #include <algorithm>
 #include <esphome/core/helpers.h>
 
@@ -47,7 +48,18 @@ void CN105Climate::set_left_vane_select(
 
     this->left_vane_select_->setCallbackFunction([this](const char* setting) {
         ESP_LOGD("EVT", "left vane.control() -> %s", setting);
-        this->sendLeftVane(setting);
+        const int idx = cn105::HeatPumpProtocol::left_vane_index(setting);
+        if (idx < 0) {
+            ESP_LOGW(TAG, "Ignoring invalid left vane setting: %s", setting);
+            return;
+        }
+        // Record only the latest request; loop() sends it when it is safe to
+        // write (no polling cycle running, debounce elapsed, write throttle met).
+        // Store the stable LEFT_VANE_MAP pointer, not the transient callback arg.
+        this->wantedLeftVane.position = LEFT_VANE_MAP[idx];
+        this->wantedLeftVane.hasChanged = true;
+        this->wantedLeftVane.hasBeenSent = false;
+        this->wantedLeftVane.lastChange = CUSTOM_MILLIS;
         });
 }
 

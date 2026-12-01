@@ -51,6 +51,26 @@ void CN105Climate::checkPendingWantedRunStates() {
     this->sendWantedRunStates();
 }
 
+void CN105Climate::checkPendingWantedLeftVane() {
+    // Already in-flight, so don't log or re-send
+    if (this->wantedLeftVane.hasBeenSent) {
+        return;
+    }
+
+    long now = CUSTOM_MILLIS;
+    if (!(this->wantedLeftVane.hasChanged) || (now - this->wantedLeftVane.lastChange < this->debounce_delay_)) {
+        return;
+    }
+
+    // Don't log if sendLeftVane() would defer due to the write throttle (300ms)
+    if (now - this->lastSend <= 300) {
+        return;
+    }
+
+    ESP_LOGI(LOG_ACTION_EVT_TAG, "checkPendingWantedLeftVane - left vane has changed, sending it to the heatpump...");
+    this->sendLeftVane();
+}
+
 void logCheckWantedSettingsMutex(wantedHeatpumpSettings& settings) {
 
     if (settings.hasBeenSent) {

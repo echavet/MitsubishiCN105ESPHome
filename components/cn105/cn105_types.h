@@ -312,3 +312,20 @@ struct wantedHeatpumpRunStates : heatpumpRunStates {
         return *this;
     }
 };
+
+// Pending state for the independent LEFT vertical vane (subtype 0x33 SET frame).
+// The left vane is never echoed back by the unit, so we keep only the latest
+// requested position and send it from loop() like the other deferred writes.
+// `position` doubles as the value published to HA once the frame has been sent.
+struct wantedHeatpumpLeftVane {
+    const char* position = nullptr;   // stable LEFT_VANE_MAP[*] pointer, or nullptr
+    bool hasChanged = false;
+    bool hasBeenSent = false;
+    long lastChange = 0;
+
+    void resetSettings() {
+        // Keep `position`: it is the last command and the only value we can show.
+        hasChanged = false;
+        hasBeenSent = false;
+    }
+};
