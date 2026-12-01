@@ -119,7 +119,7 @@ external_components:
 
 # this setting is for github component 
 # external_components:
-#  - source: github://echavet/MitsubishiCN105ESPHome
+#  - source: github://MitsubishiCN105ESPHome/MitsubishiCN105ESPHome
 #    refresh: 0s
 
 

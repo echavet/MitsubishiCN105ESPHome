@@ -78,7 +78,7 @@ button:
 external_components:
   # Local path when compiling from a clone of this repository.
   # When copying this example into a standalone ESPHome config, switch to:
-  #   - source: github://echavet/MitsubishiCN105ESPHome
+  #   - source: github://MitsubishiCN105ESPHome/MitsubishiCN105ESPHome
   - source:
       type: local
       path: ../../../components
