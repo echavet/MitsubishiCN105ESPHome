@@ -208,6 +208,34 @@ bool CN105Climate::getCirculatorRunState() {
 }
 
 
+// Independent LEFT vertical vane: written through the dedicated subtype 0x33 SET
+// frame. The main 0x01 SET only carries the RIGHT vane (payload[7]); the left
+// vane lives in its own frame: payload[0]=0x33, control bit 0x02 at payload[1],
+// left-vane byte at payload[4], command-origin marker 0x41 at payload[15].
+// (payload index N maps to raw packet offset N+5.)
+void CN105Climate::sendLeftVane(const char* setting) {
+    int idx = -1;
+    for (int i = 0; i < 7; i++) {
+        if (strcmp(LEFT_VANE_MAP[i], setting) == 0) { idx = i; break; }
+    }
+    if (idx < 0) {
+        ESP_LOGW(TAG, "Ignoring invalid left vane setting: %s", setting);
+        return;
+    }
+    uint8_t packet[PACKET_LEN] = {};
+    this->prepareSetPacket(packet, PACKET_LEN);
+    packet[5] = 0x33;             // payload[0]: subtype VANE_EXT
+    packet[6] |= 0x02;            // payload[1]: control bit = left vane present
+    packet[9] = LEFT_VANE[idx];   // payload[4]: left vane byte
+    packet[20] = 0x41;            // payload[15]: command-origin marker (local)
+    packet[21] = this->checkSum(packet, 21);
+    ESP_LOGI(TAG, "heatpump left vane -> %s (0x%02X)", setting, LEFT_VANE[idx]);
+    this->writePacket(packet, PACKET_LEN);
+    if (this->left_vane_select_ != nullptr) {
+        this->left_vane_select_->publish_state(LEFT_VANE_MAP[idx]);
+    }
+}
+
 void CN105Climate::createPacket(uint8_t* packet) {
     prepareSetPacket(packet, PACKET_LEN);
 
