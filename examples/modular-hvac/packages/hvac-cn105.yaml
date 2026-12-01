@@ -4,7 +4,7 @@ text_sensor:
     name: "Project URL"
     id: project_url
     lambda: |-
-      return {"https://github.com/echavet/MitsubishiCN105ESPHome"};
+      return {"https://github.com/MitsubishiCN105ESPHome/MitsubishiCN105ESPHome"};
     update_interval: never
 
 # Creates the sensor used to receive the remote temperature from Home Assistant

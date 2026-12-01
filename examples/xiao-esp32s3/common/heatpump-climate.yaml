@@ -1,6 +1,6 @@
 # Configuration defaults the CN105 climate config and remote temperature sensors
 
-# External component: https://github.com/echavet/MitsubishiCN105ESPHome
+# External component: https://github.com/MitsubishiCN105ESPHome/MitsubishiCN105ESPHome
 external_components:
   - source:
       type: local

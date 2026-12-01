@@ -245,7 +245,7 @@ GND           →   Other side of button
    When this folder is **not** inside a clone of MitsubishiCN105ESPHome, edit `common/climate-common-non-climate.yaml` and replace the local `external_components` source with:
    ```yaml
    external_components:
-     - source: github://echavet/MitsubishiCN105ESPHome
+     - source: github://MitsubishiCN105ESPHome/MitsubishiCN105ESPHome
    ```
 
 3. **Verify the files are there:**
@@ -950,7 +950,7 @@ If you need more information, enable debug logging:
    - Fix any errors before asking for help
 
 3. **Check GitHub issues:**
-   - Search for similar problems: https://github.com/echavet/MitsubishiCN105ESPHome/issues
+   - Search for similar problems: https://github.com/MitsubishiCN105ESPHome/MitsubishiCN105ESPHome/issues
    - Someone might have had the same issue
 
 4. **Ask for help:**
@@ -990,10 +990,10 @@ This example is part of the MitsubishiCN105ESPHome project and is licensed under
 
 ## 🙏 Acknowledgments
 
-- **CN105 Component**: echavet/MitsubishiCN105ESPHome
+- **CN105 Component**: MitsubishiCN105ESPHome/MitsubishiCN105ESPHome
 - **ESPHome**: ESPHome project for the framework
 - **Home Assistant**: For the integration platform
 
 ---
 
-For more information and support, visit the main repository: [MitsubishiCN105ESPHome](https://github.com/echavet/MitsubishiCN105ESPHome)
+For more information and support, visit the main repository: [MitsubishiCN105ESPHome](https://github.com/MitsubishiCN105ESPHome/MitsubishiCN105ESPHome)
