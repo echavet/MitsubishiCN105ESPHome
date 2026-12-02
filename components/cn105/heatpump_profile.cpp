@@ -18,6 +18,15 @@ void log_unknown_status_byte_once(const char* field, uint8_t byte_value) {
     }
 }
 
+// Each valid reply, or an explicit HA write, supplies the next expected position.
+// Compare the wire value before the UI's optimistic grace filters run.
+bool changed_air_setting(const char*& expected, const char* reported) {
+    if (reported == nullptr) return false;
+    const bool changed = expected != nullptr && strcmp(expected, reported) != 0;
+    expected = reported;
+    return changed;
+}
+
 }  // namespace
 
 const char* HeatPumpProfile::mode_setting(const char* setting) const {
@@ -82,8 +91,8 @@ void HeatPumpProfile::decode_settings() {
     }
     ESP_LOGD("Decoder", "[Fan: %s]", receivedSettings.fan);
 
+    const auto vane_opt = cn105_protocol::lookup_value_opt(VANE_MAP, VANE, 7, hp_.data[7]);
     {
-        auto vane_opt = cn105_protocol::lookup_value_opt(VANE_MAP, VANE, 7, hp_.data[7]);
         if (vane_opt) {
             receivedSettings.vane = *vane_opt;
         } else {
@@ -95,12 +104,13 @@ void HeatPumpProfile::decode_settings() {
         ESP_LOGD("Decoder", "[Vane: %s]", receivedSettings.vane);
     }
 
+    const char* reported_wide_vane = nullptr;
     // --- START OF MODIFIED SECTION - Reverted widevane section back to more or less original state
     if ((hp_.data[10] != 0) && (hp_.traits_.supports_swing_mode(climate::CLIMATE_SWING_HORIZONTAL))) {    // wideVane is not always supported
         uint8_t wideVaneByte = hp_.data[10] & 0x0F;
         auto wideVane_opt = cn105_protocol::lookup_value_opt(WIDEVANE_MAP, WIDEVANE, 8, wideVaneByte);
         if (wideVane_opt) {
-            receivedSettings.wideVane = *wideVane_opt;
+            receivedSettings.wideVane = reported_wide_vane = *wideVane_opt;
         } else {
             ESP_LOGW("Decoder", "Unknown wideVane byte 0x%02X — keeping previous value", wideVaneByte);
             // Guard against null: on the first settings packet currentSettings.wideVane
@@ -169,10 +179,16 @@ void HeatPumpProfile::decode_settings() {
     // --- AIRFLOW CONTROL END
 
     // Only a reply whose power and mode bytes were read can tell who set the head.
+    bool airflow_changed = false;
+    if (hp_.auto_band_control_) {
+        airflow_changed = changed_air_setting(expected_fan_, fan_opt.value_or(nullptr));
+        airflow_changed |= changed_air_setting(expected_vane_, vane_opt.value_or(nullptr));
+        airflow_changed |= changed_air_setting(expected_wide_vane_, reported_wide_vane);
+    }
     const bool switched_off = power_opt && power_byte == POWER[0] && last_report_on_;
     const bool released = this->managesHeatCool() && (switched_off || (power_opt && mode_opt &&
-        HeatPumpProtocol::heat_cool_released(heat_cool_, receivedSettings, carries_temperature, CUSTOM_MILLIS,
-                                             hp_.get_update_interval())));
+        (airflow_changed || HeatPumpProtocol::heat_cool_released(heat_cool_, receivedSettings, carries_temperature,
+                                                                 CUSTOM_MILLIS, hp_.get_update_interval()))));
     if (power_opt) last_report_on_ = power_byte == POWER[1];
     if (released) this->releaseHeatCool(receivedSettings);
     hp_.heatpumpUpdate(receivedSettings);
@@ -534,10 +550,7 @@ bool HeatPumpProfile::shouldIgnoreIncomingVane(const heatpumpSettings& settings)
 }
 
 void HeatPumpProfile::encode_control(uint8_t* packet) {
-    const char* vane = heat_cool_queued_
-        ? HeatPumpProtocol::vane_for_automatic_packet(hp_.wantedSettings, hp_.currentSettings, CUSTOM_MILLIS,
-                                                      RECEIVED_SETPOINT_GRACE_WINDOW_MS)
-        : HeatPumpProtocol::vane_for_packet(hp_.wantedSettings);
+    const char* vane = hp_.auto_band_control_ ? hp_.wantedSettings.vane : HeatPumpProtocol::vane_for_packet(hp_.wantedSettings);
     HeatPumpProtocol::encode_control(packet, hp_.wantedSettings, hp_.currentSettings, this->use_temperature_encoding_b_,
         hp_.use_msz_a24na_setpoint_table_, this->wide_vane_adjust_,
         hp_.vane_type_ == CN105Climate::VaneType::SPLIT_HORIZONTAL, vane);
@@ -545,6 +558,11 @@ void HeatPumpProfile::encode_control(uint8_t* packet) {
 
 void HeatPumpProfile::apply_wanted_settings() {
 
+    if (hp_.auto_band_control_) {
+        if (hp_.wantedSettings.fan) expected_fan_ = hp_.wantedSettings.fan;
+        if (hp_.wantedSettings.vane) expected_vane_ = hp_.wantedSettings.vane;
+        if (hp_.wantedSettings.wideVane) expected_wide_vane_ = hp_.wantedSettings.wideVane;
+    }
     if ((hp_.wantedSettings.mode != nullptr) || (hp_.wantedSettings.power != nullptr)) {
         this->reconcile_power_mode(hp_.wantedSettings, false);
         this->update_action();       // update action info on HA climate component
@@ -1073,6 +1091,7 @@ void HeatPumpProfile::releaseHeatCool(const heatpumpSettings& settings) {
         HeatPumpProtocol::cancel_heat_cool(hp_.wantedSettings);
     }
     hp_.wantedSettings.last_user_temperature_ms = 0;
+    hp_.wantedSettings.last_user_vane_ms = 0;
     heat_cool_queued_ = false;
     heat_cool_request_queued_ = false;
     hp_.mode = HeatPumpProtocol::released_mode(settings.power, settings.mode);
@@ -1276,6 +1295,12 @@ void HeatPumpProfile::control_fan() {
 
     switch (hp_.fan_mode.value()) {
     case climate::CLIMATE_FAN_OFF:
+        if (this->managesHeatCool()) {
+            // Fan OFF is a power request. Discard the band's mode and target first.
+            heatpumpSettings off = hp_.currentSettings;
+            off.power = POWER_MAP[0];
+            this->releaseHeatCool(off);
+        }
         hp_.setPowerSetting("OFF");
         break;
     case climate::CLIMATE_FAN_QUIET:

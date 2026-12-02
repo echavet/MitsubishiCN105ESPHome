@@ -230,16 +230,6 @@ struct HeatPumpProtocol {
     static const char* vane_for_packet(const wantedHeatpumpSettings& wanted) {
         return wanted.vane != nullptr ? wanted.vane : wanted.last_user_vane;
     }
-    // A command the component queued on its own repeats the vane the head reports, so
-    // that it keeps a vane chosen with the remote. A vane chosen in Home Assistant
-    // comes first until the head has had time to report it.
-    static const char* vane_for_automatic_packet(const wantedHeatpumpSettings& wanted, const heatpumpSettings& current,
-                                                 uint32_t now, uint32_t grace_ms) {
-        if (wanted.vane != nullptr || wanted.last_user_vane == nullptr || current.vane == nullptr)
-            return vane_for_packet(wanted);
-        if (wanted.last_user_vane_ms != 0 && now - wanted.last_user_vane_ms < grace_ms) return wanted.last_user_vane;
-        return current.vane;
-    }
     static const char* wide_vane_setting(wantedHeatpumpSettings& wanted, const heatpumpSettings& current) {
         if (wanted.wideVane == nullptr) return current.wideVane;
         // AIRFLOW CONTROL requires an active i-See sensor. Keep the current position otherwise,

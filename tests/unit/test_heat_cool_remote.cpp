@@ -179,10 +179,7 @@ protected:
     bool send() {
         if (!wanted.hasChanged) return false;
         std::memset(packet, 0, sizeof(packet));
-        const char *vane = queued
-            ? HeatPumpProtocol::vane_for_automatic_packet(wanted, current, now, RECEIVED_SETPOINT_GRACE_WINDOW_MS)
-            : HeatPumpProtocol::vane_for_packet(wanted);
-        HeatPumpProtocol::encode_control(packet, wanted, current, true, false, false, false, vane);
+        HeatPumpProtocol::encode_control(packet, wanted, current, true, false, false, false, wanted.vane);
         head.apply(packet);
         ++packets;
         // HeatPumpProfile::apply_wanted_settings
@@ -684,20 +681,9 @@ TEST_F(HeatCoolRemoteTest, AutomaticCommandKeepsAVaneChosenWithTheRemote) {
     room = 20.5f;
     poll();
     ASSERT_TRUE(send());
-    expect_packet(kMode | kTemperature | kVane, 0x01, 21);
-    EXPECT_EQ(packet[12], VANE[5]);
+    expect_packet(kMode | kTemperature, 0x01, 21);
+    EXPECT_EQ(packet[12], 0);
     EXPECT_STREQ(head.vane, VANE_MAP[5]);
-}
-
-TEST_F(HeatCoolRemoteTest, AutomaticCommandKeepsAVaneHomeAssistantJustChose) {
-    current.vane = VANE_MAP[5];
-    HeatPumpProtocol::set_vane_setting(wanted, VANE_MAP[2], now);
-    wanted.resetSettings();  // sent; the head has not reported it yet
-    EXPECT_STREQ(HeatPumpProtocol::vane_for_automatic_packet(wanted, current, now + 2999, 3000), VANE_MAP[2]);
-    EXPECT_STREQ(HeatPumpProtocol::vane_for_automatic_packet(wanted, current, now + 3000, 3000), VANE_MAP[5]);
-    // Home Assistant never chose a vane: no vane field, as before.
-    wantedHeatpumpSettings untouched;
-    EXPECT_EQ(HeatPumpProtocol::vane_for_automatic_packet(untouched, current, now, 3000), nullptr);
 }
 
 TEST_F(HeatCoolRemoteTest, RestoredHeadWhoseFirstReplyHasNoSetpointKeepsBandControl) {
