@@ -81,7 +81,7 @@ struct HeatPumpProtocol {
         if (received.power == nullptr || received.mode == nullptr) return false;
         if (std::strcmp(received.power, "ON") != 0) return controller.off_report(now, poll_ms);
         return controller.settings_report(received.mode, carries_temperature ? received.temperature : NAN, now,
-                                          poll_ms, coarse) == cn105_protocol::HeatCoolReadback::FOREIGN;
+                                          poll_ms, coarse, received.iSee) == cn105_protocol::HeatCoolReadback::FOREIGN;
     }
     // The climate mode once the remote has taken a head out of HEAT_COOL band control.
     static climate::ClimateMode released_mode(const char* power, const char* reported) {

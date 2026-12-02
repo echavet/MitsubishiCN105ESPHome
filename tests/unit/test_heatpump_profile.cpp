@@ -126,6 +126,21 @@ TEST_F(BandProfile, UnchangedPreWritePairCannotAuthorizeARetry) {
     EXPECT_EQ(target, 21);
 }
 
+TEST_F(BandProfile, ISeeCoolCannotConfirmAPlainCoolSet) {
+    establish();
+    queue_cool();
+    send(false);
+    mode = 0x0b;
+    target = 23;
+    settings();
+    EXPECT_EQ(hp.mode, CLIMATE_MODE_COOL);
+    EXPECT_TRUE(hp.currentSettings.iSee);
+    room = 22;
+    polls(310);  // Past the dwell, when an erroneous confirmation would send AUTO.
+    EXPECT_EQ(writes.size(), 1U);
+    EXPECT_EQ(mode, 0x0b);
+}
+
 TEST_F(BandProfile, CoarseEchoWaitsForHalfDegreesAndAnUnexplainedWholeDegreeReleases) {
     establish();
     hp.high = 23.5f;

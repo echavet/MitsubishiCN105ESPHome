@@ -201,6 +201,7 @@ void HeatPumpProfile::decode_settings() {
         waiting_for_settings_ = false;
         last_report_.mode = receivedSettings.mode;
         last_report_.iSee = receivedSettings.iSee;
+        hp_.currentSettings.iSee = receivedSettings.iSee;  // A change to this bit alone bypasses heatpumpUpdate().
         if (carries_temperature && !coarse && !heat_cool_.awaiting_readback()) settings_watch_ms_ = CUSTOM_MILLIS;
     }
     // A valid OFF transition is authoritative even when the mode byte is unknown.
@@ -1085,11 +1086,10 @@ void HeatPumpProfile::requestHeatCool(bool switch_on) {
     // What the head last reported is the state this request replaces. A reply that
     // shows neither is the remote. A command written a moment ago may not be in that
     // report yet.
-    if (hp_.currentSettings.mode != nullptr) {
-        heat_cool_.observed(hp_.currentSettings.mode,
-                            hp_.currentSettings.temperature > 0.0f ? hp_.currentSettings.temperature : NAN,
+    if (last_report_.mode != nullptr) {
+        heat_cool_.observed(last_report_.mode, last_report_.temperature,
                             setting_written_ ? CUSTOM_MILLIS - setting_written_ms_ : UINT32_MAX,
-                            hp_.get_update_interval());
+                            hp_.get_update_interval(), last_report_.iSee);
     }
     this->queueHeatCoolCommand(true, false, switch_on);
 }

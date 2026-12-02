@@ -99,15 +99,17 @@ class HeatCoolController {
     /// @param target  the setpoint in the reply, NaN when the reply carries none of its own
     /// @param coarse  only whole degrees in this reply from a known half-degree head
     HeatCoolReadback settings_report(const char *mode, float target, uint32_t now, uint32_t poll_ms,
-                                     bool coarse = false) {
+                                     bool coarse = false, bool isee = false) {
         if (drive_ == HeatCoolDrive::NONE || mode == nullptr) return HeatCoolReadback::OURS;
         const bool valid = std::isfinite(target);
-        const auto shows = [&](const char *known_mode, float known_target) {
-            return known_mode != nullptr && std::strcmp(mode, known_mode) == 0 &&
+        // A mode SET encodes a plain mode. Only the pre-write report can include i-See.
+        const auto shows = [&](const char *known_mode, float known_target, bool known_isee = false) {
+            return known_mode != nullptr && isee == known_isee && std::strcmp(mode, known_mode) == 0 &&
                    (!valid || !std::isfinite(known_target) || target == (coarse ? std::trunc(known_target) : known_target));
         };
         if (awaiting_ && written_ && valid && !coarse && shows(heat_cool_mode_name(drive_), last_target_)) {
             seen_mode_ = heat_cool_mode_name(drive_);
+            seen_isee_ = false;
             seen_target_ = target;
             awaiting_ = written_ = false;
             prior_mode_ = nullptr;
@@ -115,8 +117,11 @@ class HeatCoolController {
         }
         // Learn an unknown baseline only before transmission. A later unknown value
         // might have been chosen with the remote.
-        if (seen_mode_ == nullptr && !written_) seen_mode_ = mode;
-        if (shows(seen_mode_, seen_target_)) {
+        if (seen_mode_ == nullptr && !written_) {
+            seen_mode_ = mode;
+            seen_isee_ = isee;
+        }
+        if (shows(seen_mode_, seen_target_, seen_isee_)) {
             if (valid && !std::isfinite(seen_target_) && !written_) {
                 seen_target_ = target;
                 if (!awaiting_) last_target_ = target;
@@ -141,10 +146,11 @@ class HeatCoolController {
     /// @param target        NaN when no setpoint is known
     /// @param command_age   time since a power, mode or setpoint command was last written
     ///                      to the head. A recent write may not show in the cache yet.
-    void observed(const char *mode, float target, uint32_t command_age, uint32_t poll_ms) {
+    void observed(const char *mode, float target, uint32_t command_age, uint32_t poll_ms, bool isee = false) {
         if (drive_ != HeatCoolDrive::NONE || !readback_expired(command_age, poll_ms)) return;
         seen_mode_ = mode;
         seen_target_ = target;
+        seen_isee_ = isee;
     }
 
     /// Seed the drive from a confirmed state retained across a reconnect.
@@ -283,6 +289,7 @@ class HeatCoolController {
     uint32_t sent_ms_ = 0;
     float last_target_ = NAN;           // setpoint of the last request, as the head reports it
     const char *seen_mode_ = nullptr;   // last mode and setpoint the head reported and we accepted
+    bool seen_isee_ = false;
     float seen_target_ = NAN;
     const char *prior_mode_ = nullptr;  // written request that was replaced before a reply showed it
     float prior_target_ = NAN;
