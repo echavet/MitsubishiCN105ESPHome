@@ -2,7 +2,7 @@
 <<: !include sensor-config.yaml
 
 # external_components:
-#   - source: github://echavet/MitsubishiCN105ESPHome
+#   - source: github://MitsubishiCN105ESPHome/MitsubishiCN105ESPHome
 #     refresh: 0s
 external_components:
  - source:

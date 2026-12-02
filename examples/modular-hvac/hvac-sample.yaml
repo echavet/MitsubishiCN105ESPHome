@@ -6,15 +6,15 @@ substitutions:
   ota_esphome_password: !secret hvac_ota
 
 packages:
-  #hvac_base: github://echavet/MitsubishiCN105ESPHome/esphome/packages/hvac-base.yaml
+  #hvac_base: github://MitsubishiCN105ESPHome/MitsubishiCN105ESPHome/esphome/packages/hvac-base.yaml
   hvac_base: !include packages/hvac-base.yaml
-  #hvac-board-d1mini: github://echavet/MitsubishiCN105ESPHome/esphome/packages/hvac-board-d1mini.yaml
+  #hvac-board-d1mini: github://MitsubishiCN105ESPHome/MitsubishiCN105ESPHome/esphome/packages/hvac-board-d1mini.yaml
   hvac-board-d1mini: !include packages/hvac-board-d1mini.yaml
-  #hvac-cn105: github://echavet/MitsubishiCN105ESPHome/esphome/packages/hvac-cn105.yaml
+  #hvac-cn105: github://MitsubishiCN105ESPHome/MitsubishiCN105ESPHome/esphome/packages/hvac-cn105.yaml
   hvac-cn105: !include packages/hvac-cn105.yaml
-  #hvac-remote-temp: github://echavet/MitsubishiCN105ESPHome/esphome/packages/hvac-remote-temp.yaml
+  #hvac-remote-temp: github://MitsubishiCN105ESPHome/MitsubishiCN105ESPHome/esphome/packages/hvac-remote-temp.yaml
   hvac-remote-temp: !include packages/hvac-remote-temp.yaml
-  #hvac-auto-dry: github://echavet/MitsubishiCN105ESPHome/esphome/packages/hvac-auto-dry.yaml
+  #hvac-auto-dry: github://MitsubishiCN105ESPHome/MitsubishiCN105ESPHome/esphome/packages/hvac-auto-dry.yaml
   hvac-auto-dry: !include packages/hvac-auto-dry.yaml
 
 debug:

@@ -86,7 +86,7 @@ external_components:
      path: ../../components 
  
 #external_components:
-#  - source: github://echavet/MitsubishiCN105ESPHome
+#  - source: github://MitsubishiCN105ESPHome/MitsubishiCN105ESPHome
 #    refresh: 0s                ## to force refresh sources every compile time
 
 
