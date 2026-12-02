@@ -51,8 +51,8 @@ This project maintains all functionalities of the original [geoffdavis](https://
 
 - Generic ESP32 Dev Kit (ESP32): tested
 - M5Stack ATOM Lite : tested
-- M5Stack ATOM S3 Lite: tested w/ [modifications](https://github.com/echavet/MitsubishiCN105ESPHome/discussions/83)
-- M5Stack NanoC6: [tested over both wifi and thread](https://github.com/echavet/MitsubishiCN105ESPHome/discussions/340)
+- M5Stack ATOM S3 Lite: tested w/ [modifications](https://github.com/MitsubishiCN105ESPHome/MitsubishiCN105ESPHome/discussions/83)
+- M5Stack NanoC6: [tested over both wifi and thread](https://github.com/MitsubishiCN105ESPHome/MitsubishiCN105ESPHome/discussions/340)
 - M5Stack StampS3
 - Seeed Studios Xiao ESP32S3: tested
 - WeMos D1 Mini Pro (ESP8266): tested (but not currently recommended, see above)
@@ -65,11 +65,12 @@ Units tested by project contributors include:
 
 - `MFZ-KA09NA`
 - `MLZ-KP12NA`
-- `MSXY-FN10VE` (https://github.com/echavet/MitsubishiCN105ESPHome/discussions/368)
+- `MSXY-FN10VE` (https://github.com/MitsubishiCN105ESPHome/MitsubishiCN105ESPHome/discussions/368)
 - 'MSXY-FN10VE R2', 'MSXY-FN13VE R2','MSXY-FN24VE R2'
 - `MSZ-AP20VGK`, `MSZ-AP25VGK`, `MSZ-AP35VGK`, `MSZ-AP42VGK`, `MSZ-AP50VGK`
-- `MSZ-AP35VGD2` (https://github.com/echavet/MitsubishiCN105ESPHome/discussions/254)
+- `MSZ-AP35VGD2` (https://github.com/MitsubishiCN105ESPHome/MitsubishiCN105ESPHome/discussions/254)
 - `MSZ-AY` series (e.g. `MSZ-AY20`, `MSZ-AY25`, `MSZ-AY35`, `MSZ-AY42`, `MSZ-AY50`)
+- `MSZ-AP80VGD` (https://github.com/echavet/MitsubishiCN105ESPHome/discussions/792)
 - `MSZ-EF` series (e.g. `MSZ-EF09NA`, `MSZ-EF15NA`, `MSZ-EF42VE`, `MSZ-EF50VE`)
 - `MSZ-FHxxNA`
 - `MSZ-FSxxNA`
@@ -102,7 +103,7 @@ The indoor unit also supplies 5V on CN105. The ESP32 can be powered from that 5V
 
 The diagram below shows a Seeed Studio XIAO ESP32-C6 with a 4-channel bidirectional level shifter. The same wiring applies to other ESP32 boards: use that board's `5V`, `GND`, `3V3`, UART TX, and UART RX pins (and match `tx_pin` / `rx_pin` in your ESPHome YAML).
 
-![CN105 to ESP32 via bidirectional level shifter. The ESP32 5V pin is powered from the CN105 5V supply.](docs/cn105-esp32-level-shifter.jpg)
+![CN105 to ESP32 via bidirectional level shifter. The ESP32 5V pin is powered from the CN105 5V supply.](docs/cn105-esp32-level-shifter.png)
 
 #### Wiring
 
@@ -194,7 +195,7 @@ Add these sections to load the external component, setup logging, and enable the
 ```yaml
 # External component reference
 external_components:
-  - source: github://echavet/MitsubishiCN105ESPHome
+  - source: github://MitsubishiCN105ESPHome/MitsubishiCN105ESPHome
 
 # Climate entity configuration
 climate:
@@ -241,7 +242,7 @@ The `remote_temperature_timeout` setting allows the unit to revert back to the i
 
 `remote_temperature_keepalive_interval` configures the automatic keep-alive that periodically re-sends the external temperature to the heat pump (similar to Kumo Cloud behavior). Default is `20s`. Set to `0s` to disable. See [Methods for updating external temperature](#methods-for-updating-external-temperature) for details.
 
-`debounce_delay` adds a small delay to the command processing to account for some HomeAssistant buttons that may send repeat commands too quickly. A shorter value creates a more responsive UI, a longer value protects against repeat commands. (See https://github.com/echavet/MitsubishiCN105ESPHome/issues/21)
+`debounce_delay` adds a small delay to the command processing to account for some HomeAssistant buttons that may send repeat commands too quickly. A shorter value creates a more responsive UI, a longer value protects against repeat commands. (See https://github.com/MitsubishiCN105ESPHome/MitsubishiCN105ESPHome/issues/21)
 
 `connection_bootstrap_delay` delays the initial CN105 UART connection sequence (UART init + CONNECT handshake) **after boot**, to ensure the OTA log stream has time to attach. This is useful when troubleshooting cold-boot issues remotely: without a delay, the very first connection logs can be missed because the log client connects a few seconds after reboot. While this delay is active, the component will **not start communication cycles** until the heatpump replies with the connection success packet.
 
@@ -249,11 +250,11 @@ Recommended: start with `10s` and increase (e.g., `30s`) if you still miss early
 
 `installer_mode` enables an extended CN105 connection handshake (CONNECT command `0x5B`) instead of the standard handshake (`0x5A`). Some indoor units (notably some ducted SEZ variants) may require this to unlock installer/service privileges so that Function Settings (ISU / `hardware_settings`) return real values instead of `0`. Default is `false` for maximum compatibility.
 
-`fahrenheit_compatibility` improves compatibility with HomeAssistant installations using Fahrenheit units. Mitsubishi uses a custom lookup table to convert F to C which doesn't correspond to the actual math in all cases. This can result in external thermostats and HomeAssistant "disagreeing" on what the current setpoint is. Setting this value to `standard` (or `alt` for alternative conversion tables) forces the component to use the same lookup tables, resulting in more consistent display of setpoints. For MSZ-A24NA and similar units, use `msz_a24na` to use the MSZ-A24NA Fahrenheit-to-Celsius table. Recommended for Fahrenheit users. (See https://github.com/echavet/MitsubishiCN105ESPHome/pull/298.)
+`fahrenheit_compatibility` improves compatibility with HomeAssistant installations using Fahrenheit units. Mitsubishi uses a custom lookup table to convert F to C which doesn't correspond to the actual math in all cases. This can result in external thermostats and HomeAssistant "disagreeing" on what the current setpoint is. Setting this value to `standard` (or `alt` for alternative conversion tables) forces the component to use the same lookup tables, resulting in more consistent display of setpoints. For MSZ-A24NA and similar units, use `msz_a24na` to use the MSZ-A24NA Fahrenheit-to-Celsius table. Recommended for Fahrenheit users. (See https://github.com/MitsubishiCN105ESPHome/MitsubishiCN105ESPHome/pull/298.)
 
 `msz_a24na_setpoint_table` enables the alternate temperature setpoint encoding used by some indoor units such as the MSZ-A24NA. Default is `false`. When enabled, setpoints are encoded/decoded with the A24NA lookup table and restricted to 16–31 °C in 0.5 °C steps. If you use Fahrenheit with an A24NA, pair this with `fahrenheit_compatibility: "msz_a24na"`.
 
-`use_as_operating_fallback` in the `stage_sensor` enables a fallback mechanism for the activity indicator (idle/heating/cooling/etc.). By default, the activity status is based on the compressor running state. When this option is enabled, the system uses an OR logic: it shows active status if the compressor is running OR if the stage sensor indicates activity (not IDLE). This is particularly useful for 2-stage heating systems where the second stage (e.g., gas heating) may be active while the compressor is off. (See https://github.com/echavet/MitsubishiCN105ESPHome/issues/277 and https://github.com/echavet/MitsubishiCN105ESPHome/issues/469)
+`use_as_operating_fallback` in the `stage_sensor` enables a fallback mechanism for the activity indicator (idle/heating/cooling/etc.). By default, the activity status is based on the compressor running state. When this option is enabled, the system uses an OR logic: it shows active status if the compressor is running OR if the stage sensor indicates activity (not IDLE). This is particularly useful for 2-stage heating systems where the second stage (e.g., gas heating) may be active while the compressor is off. (See https://github.com/MitsubishiCN105ESPHome/MitsubishiCN105ESPHome/issues/277 and https://github.com/MitsubishiCN105ESPHome/MitsubishiCN105ESPHome/issues/469)
 
 ```yaml
 climate:
@@ -471,7 +472,7 @@ This repository also contains a Home Assistant Custom Component that solves the 
 
 1.  Open **HACS** > **Integrations**.
 2.  Click the three dots in the top right > **Custom repositories**.
-3.  Add `echavet/MitsubishiCN105ESPHome` as category **Integration**.
+3.  Add `MitsubishiCN105ESPHome/MitsubishiCN105ESPHome` as category **Integration**.
 4.  Adding the repository will allow you to find "Mitsubishi Climate Proxy" in the list.
 5.  Install **Mitsubishi Climate Proxy** and restart Home Assistant.
 
@@ -542,7 +543,7 @@ rx_pin: GPIO16
 
 external_components:
 
-- source: github://echavet/MitsubishiCN105ESPHome
+- source: github://MitsubishiCN105ESPHome/MitsubishiCN105ESPHome
 
 # Climate entity configuration
 
@@ -627,7 +628,7 @@ uart:
   rx_pin: GPIO16
 
 external_components:
-  - source: github://echavet/MitsubishiCN105ESPHome
+  - source: github://MitsubishiCN105ESPHome/MitsubishiCN105ESPHome
 #    refresh: 0s
 
 wifi:
@@ -864,7 +865,7 @@ climate:
 
 ### Recommended — Native `remote_temperature_source` binding (no lambda needed)
 
-Since PR [#624](https://github.com/echavet/MitsubishiCN105ESPHome/pull/624), the component supports a **native sensor binding** that eliminates the need for lambda code. Simply declare a Home Assistant sensor and reference it directly in your climate config. The component automatically subscribes to sensor updates and forwards the temperature to the heat pump.
+Since PR [#624](https://github.com/MitsubishiCN105ESPHome/MitsubishiCN105ESPHome/pull/624), the component supports a **native sensor binding** that eliminates the need for lambda code. Simply declare a Home Assistant sensor and reference it directly in your climate config. The component automatically subscribes to sensor updates and forwards the temperature to the heat pump.
 
 **Step 1:** Declare the Home Assistant sensor (in your sensor section):
 
@@ -895,6 +896,8 @@ climate:
 ```
 
 That's it — no lambda, no `on_value` block, no manual `set_remote_temperature()` call. The component handles everything internally.
+
+If the source becomes unavailable (Home Assistant reports the entity as unavailable or unknown), the unit reverts to its internal sensor at once instead of holding the last value until `remote_temperature_timeout` expires. Remote control resumes with the next value.
 
 > [!TIP]
 > The optional `info` sub-key creates a text sensor that displays the name of the source sensor in Home Assistant, making it easy to verify which sensor is providing the remote temperature.
@@ -1129,6 +1132,11 @@ These Mitsubishi resources document the function setting codes for various equip
 > This feature depends on your unit's compatibility. If your unit returns only zeros, it likely does not support reading/writing function settings via CN105, or it may require installer/service privileges. Try setting `installer_mode: true` if your unit supports Function Settings but reports `0` values (seen on some SEZ units). The component will automatically detect fully-zero responses and disable the polling to save resources.
 > Note that the firmware autor's units do not support theses functions settings. So implementation might not be reliable.
 
+> [!WARNING]
+> On at least one ducted P-series unit (PVA with a PAR-40MAAU wired remote), enabling `hardware_settings` switched
+> the unit **off** a few seconds after the ESP connected, even though the settings read back correctly. See
+> #784. Watch the unit's state after the first boot with this block, and remove it if the unit stops.
+
 ### Configuration
 
 Add the `hardware_settings` block to your configuration. You can choose which codes to expose and customize the labels.
@@ -1151,23 +1159,23 @@ climate:
             1: "ON (Default)"
             2: "OFF"
 
-        # Code 102: Temperature Sensing Source
+        # Code 102: Temperature Sensing Source (Mitsubishi Mode 02, "Thermistor selection")
         # Important for remote temperature control!
         - code: 102
           name: "Temperature Source"
           icon: "mdi:thermometer-check"
           options:
-            1: "Indoor Unit (Default)"
-            2: "Remote Controller"
-            3: "External (CN105/WiFi)"
+            1: "Average of Indoor Units in Operation"
+            2: "Indoor Unit Thermistor"
+            3: "Wired Remote Controller Sensor"
 
-        # Code 103: Ventilation / Lossnay interaction
+        # Code 103: Ventilation / Lossnay interaction (Mitsubishi Mode 03, "LOSSNAY connection")
         - code: 103
           name: "Ventilation Link"
           options:
-            1: "None (Default)"
-            2: "With Lossnay"
-            3: "Forced"
+            1: "Not Connected (Default)"
+            2: "Lossnay, No Outdoor Air Intake"
+            3: "Lossnay, With Outdoor Air Intake"
 
         # Code 105: Auto Energy Saving
         - code: 105
@@ -1284,7 +1292,7 @@ The sensor appears in Home Assistant with:
 - **Precision**: 0 decimals
 
 > [!NOTE]
-> This sensor is **read-only** and **optional**. On units that do not populate byte 12, the value will remain unavailable (the sensor won't publish `0`). If your unit reports valid humidity values, please share your model and observations in [Discussion #649](https://github.com/echavet/MitsubishiCN105ESPHome/issues/649) to help the community validate this feature.
+> This sensor is **read-only** and **optional**. On units that do not populate byte 12, the value will remain unavailable (the sensor won't publish `0`). If your unit reports valid humidity values, please share your model and observations in [Discussion #649](https://github.com/MitsubishiCN105ESPHome/MitsubishiCN105ESPHome/issues/649) to help the community validate this feature.
 
 ### Split Vane (Dual Motor) Support
 
@@ -1327,7 +1335,7 @@ Some units (e.g. MSZ-LN, MSZ-FH, MSZ-EF) have separate left and right vertical v
 - The [mUART protocol docs](https://muart-group.github.io/developer/it-protocol/) state that both vanes update in sync and there is no known way to set them separately.
 - [Tasmota tested an MSZ-LN](https://github.com/arendst/Tasmota/pull/25027): the vane byte in the settings reply follows the right vane only, and moving the left vane with the remote changes nothing in that reply.
 
-`vane_type: split_vertical` is accepted for now, but it has no effect and ESPHome prints a warning when it is used. If you have a dual vertical vane unit and want to help, turn on [raw packet logging](#raw-packet-logging), move each vane with the remote, and share the logs in [Issue #505](https://github.com/echavet/MitsubishiCN105ESPHome/issues/505).
+`vane_type: split_vertical` is accepted for now, but it has no effect and ESPHome prints a warning when it is used. If you have a dual vertical vane unit and want to help, turn on [raw packet logging](#raw-packet-logging), move each vane with the remote, and share the logs in [Issue #505](https://github.com/MitsubishiCN105ESPHome/MitsubishiCN105ESPHome/issues/505).
 
 ## Comparison with ESPHome Native `mitsubishi_cn105`
 

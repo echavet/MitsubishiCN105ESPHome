@@ -114,7 +114,7 @@ time:
 
 # this setting is for local component (code is not on github)
 external_components:
-#   - source: github://echavet/MitsubishiCN105ESPHome
+#   - source: github://MitsubishiCN105ESPHome/MitsubishiCN105ESPHome
  - source:
      type: local
      path: ../../components 
