@@ -358,40 +358,34 @@ instead of direction
 
 In HEAT_COOL, the head stays in hardware AUTO inside the band and targets the heating
 or cooling edge. Before the first direction, or after direction reports stop for at
-least one minute and three poll intervals, it uses the midpoint. After a reboot or
-reconnect it keeps the mode and setpoint the head reports until the first direction
-report of the new session, for at most that same interval. At 0.5 °C beyond an edge it
-can switch to explicit HEAT or COOL. After the room recovers it returns to AUTO
-following a 10-minute minimum dwell. Editing the band can release the dwell early.
+least one minute and three poll intervals, it uses the midpoint. At 0.5 °C beyond an
+edge it can switch to explicit HEAT or COOL. After the room recovers it returns to
+AUTO following a 10-minute minimum dwell. Editing the band can release the dwell early.
 
-The remote stays in charge. The commands band control sends on its own carry a mode
-and a setpoint, never power, so a head that was switched off stays off. Only selecting
-`heat_cool` in Home Assistant switches it on. When a settings reply shows a mode or a
-setpoint that band control neither requested nor saw before its request, the remote
-or another controller chose it and band control stops: the head keeps what was chosen,
-and Home Assistant shows the mode the head is in (`heat`, `cool`, `auto`, `dry`,
-`fan_only` or `off`). Select `heat_cool` in Home Assistant to resume. `HEAT_COOL` has
-to be in `supports.mode` for that. It is by default, and a list of your own like the
-one above needs it added. If a HEAT, COOL or DRY setpoint from the remote left the
-band with crossed edges, they are put back in order at that point.
+Band control uses a fresh settings reply to check that the head is still on and its
+settings still agree with the previous observation before queuing an automatic mode
+and setpoint. Only selecting `heat_cool` in Home Assistant requests power-on. With
+`auto_band_control` enabled, a SET includes a vane position only when explicitly
+requested. A reported remote change to power, mode, setpoint, fan or vane releases
+band control. Home Assistant then shows the head's native mode. Select `heat_cool` to
+resume. Include `HEAT_COOL` in `supports.mode` if you supply your own mode list.
+Reselecting the band also puts crossed edges back in order.
 
-A command the head does not apply is repeated twice. Each repeat waits for a settings
-reply that still shows the old state at least 10 seconds and three poll intervals
-after the command was written. If the head then still does not show the requested mode
-and setpoint, band control stops as it does for the remote. That includes a head that
-answers a band edge with a setpoint of its own because the edge is outside the range
-the mode accepts: nothing tells that apart from a setpoint chosen with the remote, so
-keep the band inside the range your model accepts in AUTO, HEAT and COOL. Switching on
-is not repeated: a head that stays off after `heat_cool` was selected is shown as
-`off` again. A head that shows the requested mode but no setpoint at all is taken to
-have applied the command. `debounce_delay` holds back what is chosen in Home
-Assistant, not the commands band control sends on its own.
+Each band command is sent once. A settings reply with the requested mode and encoded
+setpoint confirms it. A combination such as the old mode and the new setpoint can come
+from the remote and releases control immediately. An older complete state can be a
+delayed reply. The component waits for readback for at least 10 seconds and three poll
+intervals. If a settings reply still cannot confirm the command then, the component
+follows the head. This also accommodates heads that clamp a requested temperature.
+A SET acknowledgment alone supplies no settings. A remote action after the last
+settings report can still coincide with a SET already on its way to the head.
 
-Band control sees the remote only in the settings replies. A change made with the
-remote between the last settings reply before one of these commands and the reply
-that confirms the command can be overwritten by it. After a reboot with
-`restore_setpoints`, or a reconnect, band control continues from the mode and setpoint
-the head then reports and cannot tell whether the remote chose them in the meantime.
+After a reconnect, a running band can resume when the first settings agree with the
+last confirmed state in memory. An outstanding automatic command is discarded.
+After a reboot, `restore_setpoints` reloads the band edges. The saved record has no
+confirmed hardware state, so the component follows the remote until `heat_cool` is
+selected again. Native HEAT, COOL and DRY reports update their respective displayed
+setpoint as usual.
 
 #### Lossnay example
 

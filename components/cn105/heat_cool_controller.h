@@ -147,7 +147,7 @@ class HeatCoolController {
         seen_target_ = target;
     }
 
-    /// Takes over the drive a head already runs, after a reboot or a reconnect.
+    /// Seed the drive from a confirmed state retained across a reconnect.
     /// @param target  NaN when the reply carries no setpoint of its own
     void adopt(const char *mode, float target, uint32_t now) {
         if (drive_ != HeatCoolDrive::NONE || mode == nullptr) return;
@@ -193,7 +193,7 @@ class HeatCoolController {
 
     /// @param pending          a command is queued or being written
     /// @param user_command     Home Assistant selected HEAT_COOL or edited the band
-    /// @param direction_reply  called for the 0x09 reply of a poll
+    /// @param direction_reply  the latest telemetry included a direction reply
     /// @param quantize         the setpoint the head reports back for a requested one
     template <typename Quantize>
     std::optional<HeatCoolCommand> update(float room, float low, float high, bool pending, bool user_command,

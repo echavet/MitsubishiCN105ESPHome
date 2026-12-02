@@ -426,8 +426,7 @@ void HeatPumpProfile::reconcile_power_mode(heatpumpSettings& settings, bool upda
         hp_.supports_dual_setpoint_, updateCurrentSettings);
     if (!updateCurrentSettings) return;
     if (managed && !this->managesHeatCool()) {
-        // The remote switched the head off, or to DRY or FAN. Otherwise restore_setpoints
-        // would bring HEAT_COOL back after a reboot.
+        // Persist the native mode selected at the head.
         this->save_setpoints();
     }
 }
@@ -1125,7 +1124,7 @@ void HeatPumpProfile::releaseHeatCool(const heatpumpSettings& settings) {
     hp_.mode = HeatPumpProtocol::released_mode(settings.power, settings.mode);
     heat_cool_ = {};
     telemetry_received_ = direction_received_ = false;
-    // Otherwise restore_setpoints would bring HEAT_COOL back after a reboot.
+    // Record the handoff even if restore_setpoints is used with another configuration later.
     this->save_setpoints();
 }
 
