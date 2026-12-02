@@ -52,6 +52,7 @@ add_executable(cn105_tests
     test_heat_cool_controller.cpp
     test_heat_cool_drive.cpp
     test_heat_cool_remote.cpp
+    test_arduino_macros.cpp
 )
 
 target_link_libraries(cn105_tests

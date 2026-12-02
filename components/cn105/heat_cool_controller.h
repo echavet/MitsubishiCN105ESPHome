@@ -69,8 +69,9 @@ inline const char *heat_cool_mode_name(HeatCoolDrive drive) {
     return "AUTO";
 }
 
-/// Who chose the mode and setpoint a settings reply carries.
-enum class HeatCoolReadback : uint8_t { OURS, EXTERNAL };
+/// Who chose the mode and setpoint a settings reply carries: band control, or the remote
+/// or another controller. (Not EXTERNAL: the ESP8266 Arduino core defines that as a macro.)
+enum class HeatCoolReadback : uint8_t { OURS, FOREIGN };
 
 // One instance per indoor head. The caller supplies the monotonic clock and the
 // band in heat-pump degrees Celsius. Only returned commands go into wantedSettings,
@@ -79,7 +80,7 @@ enum class HeatCoolReadback : uint8_t { OURS, EXTERNAL };
 // The IR remote and other controllers stay in charge. A request passes three stages:
 // decided (update() returned it), written (transmitted()) and confirmed (a settings
 // reply shows it). A reply with a mode or setpoint that neither the request nor the
-// state from before it explains is EXTERNAL, and the caller then stops band control.
+// state from before it explains is FOREIGN, and the caller then stops band control.
 // So is a head that still does not show a request after READBACK_RETRIES repeats:
 // band control never guesses that a setpoint it did not ask for is the head's limit.
 class HeatCoolController {
@@ -108,11 +109,11 @@ class HeatCoolController {
         };
         if (!awaiting_) {
             if (seen_mode_ == nullptr) return HeatCoolReadback::OURS;
-            if (!shows(seen_mode_, seen_target_)) return HeatCoolReadback::EXTERNAL;
+            if (!shows(seen_mode_, seen_target_)) return HeatCoolReadback::FOREIGN;
             if (valid && !std::isfinite(seen_target_)) {
                 // The first setpoint the head shows in this mode. After a request it has
                 // to be the requested one.
-                if (std::isfinite(last_target_) && target != last_target_) return HeatCoolReadback::EXTERNAL;
+                if (std::isfinite(last_target_) && target != last_target_) return HeatCoolReadback::FOREIGN;
                 seen_target_ = last_target_ = target;
             }
             return HeatCoolReadback::OURS;
@@ -127,7 +128,7 @@ class HeatCoolController {
                 return HeatCoolReadback::OURS;
             }
             // Band control on its own must not replace a state it has not seen.
-            if (seen_mode_ != nullptr && !shows(seen_mode_, seen_target_)) return HeatCoolReadback::EXTERNAL;
+            if (seen_mode_ != nullptr && !shows(seen_mode_, seen_target_)) return HeatCoolReadback::FOREIGN;
             if (valid && !std::isfinite(seen_target_)) seen_target_ = target;
             return HeatCoolReadback::OURS;
         }
@@ -149,7 +150,7 @@ class HeatCoolController {
                                   (prior_mode_ != nullptr && target == prior_target_);
         if (!known_mode || !known_target) {
             resend_ = false;
-            return HeatCoolReadback::EXTERNAL;
+            return HeatCoolReadback::FOREIGN;
         }
         if (queued_ || resend_ || !elapsed(now - sent_ms_, poll_ms)) return HeatCoolReadback::OURS;
         if (retries_ > 0) {
@@ -160,7 +161,7 @@ class HeatCoolController {
         // The head has the mode and shows no setpoint to compare: carry on without one.
         if (requested_mode && !valid) return settle(NAN);
         // It keeps its own mode or setpoint. Follow the head instead of asking forever.
-        return HeatCoolReadback::EXTERNAL;
+        return HeatCoolReadback::FOREIGN;
     }
 
     /// A settings reply that shows the head off.

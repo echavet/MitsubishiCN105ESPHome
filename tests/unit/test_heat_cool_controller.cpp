@@ -149,7 +149,7 @@ TEST_F(HeatCoolControllerTest, UnappliedCommandIsRepeatedTwiceThenTheHeadWins) {
         EXPECT_FALSE(update());
     }
     now += 10000;
-    EXPECT_EQ(report(), HeatCoolReadback::EXTERNAL);
+    EXPECT_EQ(report(), HeatCoolReadback::FOREIGN);
 }
 
 TEST_F(HeatCoolControllerTest, UnappliedSetpointIsRepeatedTwiceThenTheHeadWins) {
@@ -162,7 +162,7 @@ TEST_F(HeatCoolControllerTest, UnappliedSetpointIsRepeatedTwiceThenTheHeadWins) 
     }
     now += 10000;
     // Whether the head refuses 21 or the remote set 22 again cannot be told apart.
-    EXPECT_EQ(report(), HeatCoolReadback::EXTERNAL);
+    EXPECT_EQ(report(), HeatCoolReadback::FOREIGN);
 }
 
 TEST_F(HeatCoolControllerTest, ReplyWithoutASetpointThroughAllRepeatsKeepsBandControl) {
@@ -184,7 +184,7 @@ TEST_F(HeatCoolControllerTest, ReplyWithoutASetpointThroughAllRepeatsKeepsBandCo
         EXPECT_FALSE(update());
         // The first setpoint it shows has to be the requested one.
         EXPECT_EQ(controller.settings_report("HEAT", later, now, poll_ms),
-                  later == 21.0f ? HeatCoolReadback::OURS : HeatCoolReadback::EXTERNAL);
+                  later == 21.0f ? HeatCoolReadback::OURS : HeatCoolReadback::FOREIGN);
     }
 }
 
@@ -253,7 +253,7 @@ TEST_F(HeatCoolControllerTest, ReadbackTimeStartsWhenThePacketIsWritten) {
     EXPECT_EQ(report(), HeatCoolReadback::OURS);
     expect_request(HeatCoolDrive::HEAT, 21);
     now += 10000;
-    EXPECT_EQ(report(), HeatCoolReadback::EXTERNAL);
+    EXPECT_EQ(report(), HeatCoolReadback::FOREIGN);
 }
 
 TEST_F(HeatCoolControllerTest, RepeatIsTimedAcrossTheClockWrapAndWithHugePollIntervals) {
@@ -279,7 +279,7 @@ TEST_F(HeatCoolControllerTest, QueuedCommandYieldsToAStateItHasNotSeen) {
     expect_decision(HeatCoolDrive::HEAT, 21);
     EXPECT_EQ(report(), HeatCoolReadback::OURS); // still AUTO at 22
     head_target = 24;                            // the remote moved the setpoint
-    EXPECT_EQ(report(), HeatCoolReadback::EXTERNAL);
+    EXPECT_EQ(report(), HeatCoolReadback::FOREIGN);
 
     // The remote chose the very mode that is queued, with its own setpoint.
     controller = {};
@@ -288,7 +288,7 @@ TEST_F(HeatCoolControllerTest, QueuedCommandYieldsToAStateItHasNotSeen) {
     expect_decision(HeatCoolDrive::HEAT, 21);
     head_mode = "HEAT";
     head_target = 20;
-    EXPECT_EQ(report(), HeatCoolReadback::EXTERNAL);
+    EXPECT_EQ(report(), HeatCoolReadback::FOREIGN);
 }
 
 TEST_F(HeatCoolControllerTest, QueuedHomeAssistantRequestIsNotJudgedByOlderReplies) {
@@ -317,7 +317,7 @@ TEST_F(HeatCoolControllerTest, HalfAppliedCommandIsNotTakenForTheRemote) {
     EXPECT_EQ(report(), HeatCoolReadback::OURS);
     EXPECT_EQ(report(), HeatCoolReadback::OURS);
     head_target = 22;
-    EXPECT_EQ(report(), HeatCoolReadback::EXTERNAL);
+    EXPECT_EQ(report(), HeatCoolReadback::FOREIGN);
 }
 
 TEST_F(HeatCoolControllerTest, SetpointAppliedBeforeTheModeIsNotTakenForTheRemote) {
@@ -330,7 +330,7 @@ TEST_F(HeatCoolControllerTest, SetpointAppliedBeforeTheModeIsNotTakenForTheRemot
     EXPECT_EQ(report(), HeatCoolReadback::OURS);
     EXPECT_FALSE(update());
     head_mode = "AUTO";
-    EXPECT_EQ(report(), HeatCoolReadback::EXTERNAL); // confirmed, so this is the remote
+    EXPECT_EQ(report(), HeatCoolReadback::FOREIGN); // confirmed, so this is the remote
 }
 
 TEST_F(HeatCoolControllerTest, ReplyWithoutASetpointCannotContradictOne) {
@@ -343,7 +343,7 @@ TEST_F(HeatCoolControllerTest, ReplyWithoutASetpointCannotContradictOne) {
     EXPECT_EQ(report(), HeatCoolReadback::OURS);
     EXPECT_EQ(controller.settings_report("HEAT", NAN, now, poll_ms), HeatCoolReadback::OURS);
     // The mode is still read.
-    EXPECT_EQ(controller.settings_report("COOL", NAN, now, poll_ms), HeatCoolReadback::EXTERNAL);
+    EXPECT_EQ(controller.settings_report("COOL", NAN, now, poll_ms), HeatCoolReadback::FOREIGN);
 }
 
 TEST_F(HeatCoolControllerTest, RemoteSetpointRightAfterASetpointRequestIsExternal) {
@@ -357,7 +357,7 @@ TEST_F(HeatCoolControllerTest, RemoteSetpointRightAfterASetpointRequestIsExterna
         expect_request(HeatCoolDrive::AUTO, 21);
         EXPECT_EQ(report(), HeatCoolReadback::OURS); // AUTO at 22, from before the request
         head_target = remote;
-        EXPECT_EQ(report(), HeatCoolReadback::EXTERNAL) << remote;
+        EXPECT_EQ(report(), HeatCoolReadback::FOREIGN) << remote;
     }
 }
 
@@ -376,7 +376,7 @@ TEST_F(HeatCoolControllerTest, OvertakenRequestCanStillShowUpInAReply) {
     EXPECT_FALSE(update());
     head_mode = "HEAT";
     head_target = 21;
-    EXPECT_EQ(report(), HeatCoolReadback::EXTERNAL);
+    EXPECT_EQ(report(), HeatCoolReadback::FOREIGN);
 }
 
 TEST_F(HeatCoolControllerTest, HeadThatStaysOffEndsTheRequest) {
@@ -449,7 +449,7 @@ TEST_F(HeatCoolControllerTest, HeadThatAnswersWithItsOwnLimitEndsBandControl) {
     report_direction(0x02);
     expect_request(HeatCoolDrive::AUTO, 17);
     head_target = 19; // the head's own lower limit in AUTO, or the remote
-    EXPECT_EQ(report(), HeatCoolReadback::EXTERNAL);
+    EXPECT_EQ(report(), HeatCoolReadback::FOREIGN);
 }
 
 TEST_F(HeatCoolControllerTest, RemoteChoosingTheRequestedModeWithItsOwnSetpointIsExternal) {
@@ -457,7 +457,7 @@ TEST_F(HeatCoolControllerTest, RemoteChoosingTheRequestedModeWithItsOwnSetpointI
     expect_request(HeatCoolDrive::HEAT, 21);
     head_mode = "HEAT";
     head_target = 25;
-    EXPECT_EQ(report(), HeatCoolReadback::EXTERNAL);
+    EXPECT_EQ(report(), HeatCoolReadback::FOREIGN);
 }
 
 TEST_F(HeatCoolControllerTest, ExplicitEntryFromAKnownStateSeesARemoteChoice) {
@@ -470,7 +470,7 @@ TEST_F(HeatCoolControllerTest, ExplicitEntryFromAKnownStateSeesARemoteChoice) {
     EXPECT_EQ(report(), HeatCoolReadback::OURS);
     head_mode = "HEAT"; // neither what the head had nor what was asked
     head_target = 20;
-    EXPECT_EQ(report(), HeatCoolReadback::EXTERNAL);
+    EXPECT_EQ(report(), HeatCoolReadback::FOREIGN);
 }
 
 TEST_F(HeatCoolControllerTest, ExplicitEntryRightAfterAnotherCommandLearnsTheStateFromTheFirstReply) {
@@ -494,7 +494,7 @@ TEST_F(HeatCoolControllerTest, ReplyBeforeTheWriteIsTheStateAHomeAssistantReques
     EXPECT_EQ(report(), HeatCoolReadback::OURS);
     controller.transmitted(now);
     head_target = 25; // changed before the first reply after the write
-    EXPECT_EQ(report(), HeatCoolReadback::EXTERNAL);
+    EXPECT_EQ(report(), HeatCoolReadback::FOREIGN);
 }
 
 TEST_F(HeatCoolControllerTest, UnknownSetpointIsLearnedFromAHalfAppliedRequest) {
@@ -507,7 +507,7 @@ TEST_F(HeatCoolControllerTest, UnknownSetpointIsLearnedFromAHalfAppliedRequest) 
     head_target = 22; // the mode first, with the setpoint AUTO had
     EXPECT_EQ(report(), HeatCoolReadback::OURS);
     head_target = 24;
-    EXPECT_EQ(report(), HeatCoolReadback::EXTERNAL);
+    EXPECT_EQ(report(), HeatCoolReadback::FOREIGN);
 }
 
 TEST_F(HeatCoolControllerTest, ObservedStateDoesNotReplaceWhatBandControlTracks) {
@@ -522,7 +522,7 @@ TEST_F(HeatCoolControllerTest, AdoptionWithoutASetpointLearnsTheFirstOne) {
     EXPECT_EQ(controller.settings_report("AUTO", 22, now, poll_ms), HeatCoolReadback::OURS);
     report_direction(0x00);
     EXPECT_FALSE(update()); // 22 is the midpoint already
-    EXPECT_EQ(controller.settings_report("AUTO", 24, now, poll_ms), HeatCoolReadback::EXTERNAL);
+    EXPECT_EQ(controller.settings_report("AUTO", 24, now, poll_ms), HeatCoolReadback::FOREIGN);
 }
 
 TEST_F(HeatCoolControllerTest, HalfDegreesLearnedLaterAreNotARemoteChange) {
@@ -532,7 +532,7 @@ TEST_F(HeatCoolControllerTest, HalfDegreesLearnedLaterAreNotARemoteChange) {
     EXPECT_EQ(report(), HeatCoolReadback::OURS);
     expect_command(HeatCoolDrive::AUTO, 22);
     head_target = 22.5f;
-    EXPECT_EQ(report(), HeatCoolReadback::EXTERNAL);
+    EXPECT_EQ(report(), HeatCoolReadback::FOREIGN);
 }
 
 TEST_F(HeatCoolControllerTest, ReadbackExpectsTheSetpointThatWasWritten) {
@@ -555,13 +555,13 @@ TEST_F(HeatCoolControllerTest, RemoteModeOrSetpointIsExternal) {
         controller = {};
         SetUp();
         head_mode = mode;
-        EXPECT_EQ(report(), HeatCoolReadback::EXTERNAL) << mode;
+        EXPECT_EQ(report(), HeatCoolReadback::FOREIGN) << mode;
         head_mode = "AUTO";
     }
     controller = {};
     SetUp();
     head_target = 24;
-    EXPECT_EQ(report(), HeatCoolReadback::EXTERNAL);
+    EXPECT_EQ(report(), HeatCoolReadback::FOREIGN);
 }
 
 TEST_F(HeatCoolControllerTest, RemoteModeIsExternalWhileACommandAwaitsItsReadback) {
@@ -570,7 +570,7 @@ TEST_F(HeatCoolControllerTest, RemoteModeIsExternalWhileACommandAwaitsItsReadbac
     EXPECT_EQ(report(), HeatCoolReadback::OURS); // the reply from before the command
     head_mode = "COOL";
     head_target = 24;
-    EXPECT_EQ(report(), HeatCoolReadback::EXTERNAL);
+    EXPECT_EQ(report(), HeatCoolReadback::FOREIGN);
 }
 
 TEST_F(HeatCoolControllerTest, FirstCommandLearnsTheStateItReplaces) {
@@ -585,7 +585,7 @@ TEST_F(HeatCoolControllerTest, FirstCommandLearnsTheStateItReplaces) {
     head_target = 22;
     EXPECT_EQ(report(), HeatCoolReadback::OURS);
     head_mode = "COOL";
-    EXPECT_EQ(report(), HeatCoolReadback::EXTERNAL);
+    EXPECT_EQ(report(), HeatCoolReadback::FOREIGN);
 }
 
 TEST_F(HeatCoolControllerTest, RebootAdoptsRunningModeAndDisconnectClearsDirection) {
@@ -690,7 +690,7 @@ TEST_F(HeatCoolControllerTest, ReadbackUsesTheSetpointTheHeadCanReport) {
     head_target = 20;
     EXPECT_EQ(report(), HeatCoolReadback::OURS);
     head_target = 20.5f;
-    EXPECT_EQ(report(), HeatCoolReadback::EXTERNAL);
+    EXPECT_EQ(report(), HeatCoolReadback::FOREIGN);
     EXPECT_FLOAT_EQ(HeatPumpProtocol::readback_temperature(22.25f, true, false), 22.5f);
     EXPECT_FLOAT_EQ(HeatPumpProtocol::readback_temperature(22.25f, false, true), 22.5f);
     EXPECT_FLOAT_EQ(HeatPumpProtocol::readback_temperature(9, true, false), 10);
