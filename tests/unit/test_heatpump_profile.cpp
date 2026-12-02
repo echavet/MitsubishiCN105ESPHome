@@ -448,6 +448,62 @@ TEST_F(BandProfile, VaneTakeoverIsFollowed) {
     EXPECT_EQ(hp.mode, CLIMATE_MODE_HEAT_COOL);
 }
 
+TEST_F(BandProfile, ReconnectDropsACommandQueuedOnThePreviousSession) {
+    establish();
+    queue_cool();
+    hp.currentSettings.resetSettings();
+    hp.profile.reset();
+    send();  // nothing from the old session goes out before a new settings reply
+    EXPECT_TRUE(writes.empty());
+    polls(5);  // the room is still above the band: one fresh decision
+    ASSERT_EQ(writes.size(), 1U);
+    EXPECT_EQ(mode, 3);
+    EXPECT_EQ(hp.mode, CLIMATE_MODE_HEAT_COOL);
+}
+
+TEST_F(BandProfile, ReconnectWithAQueuedCommandKeepsTheConfirmedState) {
+    establish();
+    queue_cool();
+    hp.currentSettings.resetSettings();
+    hp.profile.reset();
+    room = 22;  // back inside the band: nothing to do
+    mode = 1;   // the remote chose HEAT/20 during the drop
+    target = 20;
+    polls(5);
+    EXPECT_TRUE(writes.empty());
+    EXPECT_EQ(hp.mode, CLIMATE_MODE_HEAT);
+}
+
+TEST_F(BandProfile, ReconnectWithAQueuedCommandResumesOnAnUnchangedHead) {
+    establish();
+    queue_cool();
+    hp.currentSettings.resetSettings();
+    hp.profile.reset();
+    room = 22;
+    polls(5);
+    EXPECT_TRUE(writes.empty());
+    EXPECT_EQ(hp.mode, CLIMATE_MODE_HEAT_COOL);
+    room = 25;
+    polls(5);
+    ASSERT_EQ(writes.size(), 1U);
+    EXPECT_EQ(mode, 3);
+    EXPECT_EQ(target, 23);
+}
+
+TEST_F(BandProfile, ReconnectDoesNotDecideOnTelemetryFromThePreviousSession) {
+    establish();
+    room = 25;
+    telemetry();
+    hp.currentSettings.resetSettings();
+    hp.profile.reset();
+    profile_test_ms += 2000;
+    settings();  // first reply of the new session, no telemetry of its own yet
+    EXPECT_FALSE(hp.wantedSettings.hasChanged);
+    EXPECT_FALSE(hp.profile.wants_settings_recheck());
+    polls(3);
+    EXPECT_EQ(writes.size(), 1U);
+}
+
 TEST_F(BandProfile, ReconnectKeepsTheRemoteTarget) {
     establish();
     hp.currentSettings.resetSettings();
