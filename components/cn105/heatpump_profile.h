@@ -81,6 +81,8 @@ class HeatPumpProfile final : public Cn105ProtocolProfile {
     const char* expected_fan_ = nullptr;
     const char* expected_vane_ = nullptr;
     const char* expected_wide_vane_ = nullptr;
+    bool telemetry_received_ = false;  // room/status or submode since the last settings reply
+    bool direction_received_ = false;
     bool last_report_on_ = false;  // power from the last valid settings reply, including while HA waits
     bool heat_cool_queued_ = false;  // wantedSettings holds a mode and setpoint band control queued on its own
     bool heat_cool_request_queued_ = false;  // ... or one a HEAT_COOL request from Home Assistant queued

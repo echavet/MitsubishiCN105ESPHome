@@ -192,7 +192,16 @@ void HeatPumpProfile::decode_settings() {
     if (power_opt) last_report_on_ = power_byte == POWER[1];
     if (released) this->releaseHeatCool(receivedSettings);
     hp_.heatpumpUpdate(receivedSettings);
-    if (released) {
+    // Room and direction are polled after settings. Validate that decision against
+    // the following complete, running 0x02 before making a SET eligible for loop().
+    const bool queued = telemetry_received_ && this->managesHeatCool() && power_opt && power_byte == POWER[1] &&
+        mode_opt && carries_temperature && this->queueHeatCoolCommand(false, direction_received_);
+    telemetry_received_ = direction_received_ = false;
+    if (queued) {
+        hp_.wantedSettings.hasChanged = true;
+        hp_.wantedSettings.lastChange = static_cast<int32_t>(CUSTOM_MILLIS - hp_.debounce_delay_);
+    }
+    if (released || queued) {
         this->update_action();
         hp_.publish_state();
     }
@@ -310,6 +319,17 @@ bool HeatPumpProfile::decode_submode() {
     }
 
     if (this->managesHeatCool()) {
+        if (sub_mode_opt && strcmp(*sub_mode_opt, "OFF") == 0) {
+            // A newer OFF indication can still arrive between validation and TX.
+            // Let the next 0x02 supply the authoritative power and mode for HA.
+            telemetry_received_ = direction_received_ = false;
+            if (heat_cool_queued_) {
+                this->releaseHeatCool(hp_.currentSettings);
+                this->update_action();
+                climate_changed = true;
+            }
+            return climate_changed;
+        }
         // Refresh even when consecutive 0x09 replies carry the same direction.
         // An unrecognised byte must not refresh the decoder's cached direction.
         if (auto_sub_mode_opt) {
@@ -371,8 +391,6 @@ void HeatPumpProfile::apply_received_settings(heatpumpSettings& settings) {
     if ((hp_.wantedSettings.mode == nullptr) && (hp_.wantedSettings.power == nullptr) && !request_in_flight) {        // to prevent overwriting a user demand
         this->reconcile_power_mode(settings, true);
     }
-
-    this->reevaluate_heat_cool();
 
     this->update_action();       // update action info on HA climate component
 
@@ -1095,6 +1113,7 @@ void HeatPumpProfile::releaseHeatCool(const heatpumpSettings& settings) {
     heat_cool_request_queued_ = false;
     hp_.mode = HeatPumpProtocol::released_mode(settings.power, settings.mode);
     heat_cool_ = {};
+    telemetry_received_ = direction_received_ = false;
     // Otherwise restore_setpoints would bring HEAT_COOL back after a reboot.
     this->save_setpoints();
 }
@@ -1103,21 +1122,14 @@ void HeatPumpProfile::reset() {
     // A command queued for the session that ended was decided on what that session reported.
     if (heat_cool_queued_) HeatPumpProtocol::cancel_heat_cool(hp_.wantedSettings);
     heat_cool_queued_ = false;
+    telemetry_received_ = direction_received_ = false;
     heat_cool_.reconnected(CUSTOM_MILLIS);
 }
 
 void HeatPumpProfile::reevaluate_heat_cool(bool direction_reply) {
-    if (!this->managesHeatCool()) {
-        if (heat_cool_.drive() != cn105_protocol::HeatCoolDrive::NONE) heat_cool_ = {};
-        return;
-    }
-    if (this->queueHeatCoolCommand(false, direction_reply)) {
-        hp_.wantedSettings.hasChanged = true;
-        // No debounce: nobody is pressing buttons, and no poll runs while a command
-        // waits, so a long debounce_delay would end the connection before the write.
-        hp_.wantedSettings.lastChange = static_cast<int32_t>(CUSTOM_MILLIS - hp_.debounce_delay_);
-        this->update_action();
-    }
+    if (!this->managesHeatCool()) return;
+    telemetry_received_ = true;
+    direction_received_ |= direction_reply;
 }
 
 void HeatPumpProfile::handleDualSetpointBoth(float low, float high) {
