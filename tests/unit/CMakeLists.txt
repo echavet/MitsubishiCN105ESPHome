@@ -51,6 +51,7 @@ add_executable(cn105_tests
     test_idle_dual_band.cpp
     test_heat_cool_controller.cpp
     test_heat_cool_drive.cpp
+    test_heat_cool_remote.cpp
 )
 
 target_link_libraries(cn105_tests
