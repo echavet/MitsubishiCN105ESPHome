@@ -280,6 +280,19 @@ TEST_F(BandProfile, RemoteOffBetweenSettingsAndTelemetryNeedsNoSubmodeHint) {
     EXPECT_FALSE(on);
 }
 
+TEST_F(BandProfile, InfiniteBandEditLeavesTheQueueAndSlidersAlone) {
+    establish();
+    ClimateCall invalid;
+    invalid.low = INFINITY;
+    invalid.high = 23;
+    EXPECT_FALSE(hp.profile.process_temperature_change(invalid));
+    EXPECT_EQ(hp.low, 21);
+    EXPECT_EQ(hp.high, 23);
+    EXPECT_FALSE(hp.wantedSettings.hasChanged);
+    polls(10);
+    EXPECT_TRUE(writes.empty());
+}
+
 TEST_F(BandProfile, OptionOffCrossedRestorePreservesTheLegacyWireTarget) {
     hp.auto_band_control_ = false;
     hp.restore_setpoints_ = true;

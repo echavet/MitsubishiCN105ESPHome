@@ -714,6 +714,12 @@ bool HeatPumpProfile::process_temperature_change(const esphome::climate::Climate
         ESP_LOGD("control", "A temperature setpoint value has been provided...");
     }
 
+    if (this->managesHeatCool() && (std::isinf(call.get_target_temperature_low().value_or(NAN)) ||
+                                   std::isinf(call.get_target_temperature_high().value_or(NAN)))) {
+        ESP_LOGW("control", "Ignoring an infinite HEAT_COOL band edge");
+        return false;
+    }
+
     float temp_low = NAN;
     float temp_high = NAN;
     float temp_single = NAN;
@@ -1235,6 +1241,7 @@ void HeatPumpProfile::restore_setpoints() {
         else ESP_LOGW("restore", "restore_setpoints: saved HEAT_COOL band found but dual_setpoint not enabled; ignoring");
         return;
     }
+    if (hp_.auto_band_control_ && (!std::isfinite(s.target_low) || !std::isfinite(s.target_high))) return;
     // The preference stores the sliders, but no confirmed hardware mode or target.
     // On a managed head only HA can take control from the first settings reply.
     hp_.setTargetTemperatureLow(s.target_low);
