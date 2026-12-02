@@ -17,6 +17,21 @@ struct HeatPumpProtocol {
         float target_low;
         float target_high;
     } __attribute__((packed));
+    // The mode and setpoint band control last saw confirmed, kept beside SetpointState so
+    // that record keeps its layout. Only written with auto_band_control.
+    struct ConfirmedState {
+        uint8_t version;
+        uint8_t mode;       // MODE_MAP index
+        uint8_t isee;
+        uint8_t late_mode;  // MODE_MAP index of an unconfirmed automatic command, NO_MODE if none
+        float target;
+        float late_target;
+        uint8_t held_mode;  // MODE_MAP index of a given-up command not to repeat, NO_MODE if none
+        uint8_t reserved[3];
+        float held_target;
+        static constexpr uint8_t VERSION = 1;
+        static constexpr uint8_t NO_MODE = 0xFF;
+    } __attribute__((packed));
     static SetpointState saved_setpoint_state(climate::ClimateMode mode, float low, float high) {
         return {1, static_cast<uint8_t>(mode), low, high};
     }

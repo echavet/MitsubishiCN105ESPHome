@@ -123,13 +123,16 @@ protected:
         hp->profile.restore_setpoints();
         hp->profile.reset();
     }
+    // Forget the confirmed mode and setpoint, as on a first boot with restore_setpoints.
+    void forget_confirmed() { test_preferences.records[1 ^ 0x48434350UL].clear(); }
     ClimateMode saved_mode() {
         HeatPumpProtocol::SetpointState record{};
         EXPECT_TRUE(global_preferences->make_preference<decltype(record)>(1 ^ 0x53504E54UL).load(&record));
         return static_cast<ClimateMode>(record.mode);
     }
+    // Every SET also carries the vane: some heads reset it otherwise (7e94ff2).
     void expect_packet(uint8_t flags, uint8_t mode_byte, float temperature) {
-        EXPECT_EQ(packet[6], flags);
+        EXPECT_EQ(packet[6], flags | kVane);
         if (flags & kMode) EXPECT_EQ(packet[9], mode_byte);
         if (flags & kTemperature) EXPECT_EQ(packet[19], static_cast<uint8_t>(temperature * 2 + 128));
     }
@@ -303,24 +306,67 @@ TEST_F(HeatCoolRemoteTest, SettingsReplyCarriesItsOwnSetpointOrNone) {
     EXPECT_TRUE(HeatPumpProtocol::carries_temperature(data, true));
 }
 
+// A lost SET is not repeated, and does not end band control: the head still shows the
+// state band control last confirmed, so band control keeps that state.
 TEST_F(HeatCoolRemoteTest, DroppedAutomaticCommandLeavesTheReportedStateAlone) {
     room = 20.5f;
     head.deaf = 1;
     run(40);
     EXPECT_EQ(packets, 1);
     expect_head("ON", "AUTO", 22);
-    EXPECT_EQ(hp->mode, CLIMATE_MODE_AUTO);
+    EXPECT_EQ(hp->mode, CLIMATE_MODE_HEAT_COOL);
 }
 
-TEST_F(HeatCoolRemoteTest, HeadThatIgnoresTheCommandIsFollowed) {
+TEST_F(HeatCoolRemoteTest, HeadThatIgnoresTheCommandIsNotRepeated) {
     room = 20.5f;
     head.deaf = 100;
     run(300);
     EXPECT_EQ(packets, 1);
     expect_packet(kMode | kTemperature, 0x01, 21);
     expect_head("ON", "AUTO", 22);
-    EXPECT_EQ(hp->mode, CLIMATE_MODE_AUTO);
-    EXPECT_EQ(saved_mode(), CLIMATE_MODE_AUTO);
+    EXPECT_EQ(hp->mode, CLIMATE_MODE_HEAT_COOL);
+    EXPECT_EQ(saved_mode(), CLIMATE_MODE_HEAT_COOL);
+}
+
+TEST_F(HeatCoolRemoteTest, GivenUpCommandStillActsOnADifferentDecision) {
+    room = 20.5f;
+    head.deaf = 1;
+    run(40);
+    ASSERT_EQ(packets, 1);
+    room = 24;  // above the band: COOL 23 is a new decision
+    now += 10 * 60 * 1000;
+    run(3);
+    EXPECT_EQ(packets, 2);
+    expect_head("ON", "COOL", 23);
+    EXPECT_EQ(hp->mode, CLIMATE_MODE_HEAT_COOL);
+}
+
+TEST_F(HeatCoolRemoteTest, CommandAppliedAfterItsDeadlineIsAcceptedLate) {
+    room = 20.5f;
+    head.deaf = 1;
+    run(10);  // past the readback deadline
+    ASSERT_EQ(packets, 1);
+    ASSERT_EQ(hp->mode, CLIMATE_MODE_HEAT_COOL);
+    head.mode = "HEAT";  // a very slow head applies it after all
+    head.temperature = 21;
+    run(10);
+    EXPECT_EQ(hp->mode, CLIMATE_MODE_HEAT_COOL);
+    EXPECT_EQ(packets, 1);
+    expect_head("ON", "HEAT", 21);
+}
+
+TEST_F(HeatCoolRemoteTest, RemoteRestoringTheStateBeforeACommandIsKeptLikeALostCommand) {
+    // Indistinguishable from a lost SET: band control keeps AUTO 22 and does not fight.
+    room = 20.5f;
+    poll();
+    ASSERT_TRUE(send());
+    expect_head("ON", "HEAT", 21);
+    head.mode = "AUTO";  // before the next settings reply
+    head.temperature = 22;
+    run(300);
+    EXPECT_EQ(hp->mode, CLIMATE_MODE_HEAT_COOL);  // known limit: kept, never fought
+    EXPECT_EQ(packets, 1);
+    expect_head("ON", "AUTO", 22);
 }
 
 TEST_F(HeatCoolRemoteTest, RemoteOffStaysOff) {
@@ -377,7 +423,7 @@ TEST_F(HeatCoolRemoteTest, OffReportKeepsWhatTheUserQueuedBesideTheAutomaticComm
     EXPECT_STREQ(hp->wantedSettings.fan, "QUIET");
     EXPECT_TRUE(hp->wantedSettings.hasChanged);
     ASSERT_TRUE(send());
-    EXPECT_EQ(packet[6], CONTROL_PACKET_1[3]);
+    EXPECT_EQ(packet[6], CONTROL_PACKET_1[3] | kVane);
     EXPECT_STREQ(head.power, "OFF");
 }
 
@@ -411,7 +457,9 @@ TEST_F(HeatCoolRemoteTest, RemoteOffIsStillOffAfterAReboot) {
     expect_head("ON", "COOL", 24);
 }
 
-TEST_F(HeatCoolRemoteTest, RebootRestoresTheBandAndFollowsTheRunningDrive) {
+// A restart right after a write: band control resumes from the state confirmed before
+// it, and the reply showing the written command confirms it instead of releasing.
+TEST_F(HeatCoolRemoteTest, RebootResumesAndAcceptsTheCommandWrittenJustBefore) {
     room = 20.5f;
     poll();
     ASSERT_TRUE(send());
@@ -419,13 +467,14 @@ TEST_F(HeatCoolRemoteTest, RebootRestoresTheBandAndFollowsTheRunningDrive) {
 
     reboot();
     run(5);
-    EXPECT_EQ(hp->mode, CLIMATE_MODE_HEAT);
+    EXPECT_EQ(hp->mode, CLIMATE_MODE_HEAT_COOL);
     EXPECT_EQ(packets, 1);
     room = 21.5f;
     now += 10 * 60 * 1000;
     poll();
-    EXPECT_FALSE(send());
-    expect_head("ON", "HEAT", 21);
+    EXPECT_TRUE(send());  // back in the band after the dwell
+    EXPECT_STREQ(head.mode, "AUTO");
+    EXPECT_EQ(hp->mode, CLIMATE_MODE_HEAT_COOL);
 }
 
 TEST_F(HeatCoolRemoteTest, HomeAssistantSwitchesOnFromOffAndResumesBandControl) {
@@ -536,14 +585,30 @@ TEST_F(HeatCoolRemoteTest, AutomaticCommandKeepsAVaneChosenWithTheRemote) {
     now += RECEIVED_SETPOINT_GRACE_WINDOW_MS;
     head.vane = VANE_MAP[5];  // the remote
     poll();
+    EXPECT_EQ(hp->mode, CLIMATE_MODE_HEAT_COOL);  // a vane is not a mode or setpoint
     room = 20.5f;
     poll();
-    EXPECT_FALSE(send());
-    EXPECT_EQ(hp->mode, CLIMATE_MODE_AUTO);
+    ASSERT_TRUE(send());
+    EXPECT_TRUE(packet[6] & kVane);
+    EXPECT_EQ(hp->mode, CLIMATE_MODE_HEAT_COOL);
+    expect_head("ON", "HEAT", 21);
     EXPECT_STREQ(head.vane, VANE_MAP[5]);
 }
 
+TEST_F(HeatCoolRemoteTest, AutomaticCommandRepeatsAnHAVaneTheHeadHasNotShownYet) {
+    hp->profile.set_vane_setting(VANE_MAP[2]);
+    hp->wantedSettings.hasChanged = true;
+    head.deaf = 1;  // the vane SET is lost
+    ASSERT_TRUE(send());
+    room = 20.5f;
+    poll();
+    ASSERT_TRUE(send());
+    EXPECT_EQ(packet[12], VANE[2]);
+    EXPECT_STREQ(head.vane, VANE_MAP[2]);
+}
+
 TEST_F(HeatCoolRemoteTest, RestoreWithoutASetpointCannotStartBandControl) {
+    forget_confirmed();
     reboot();
     head.no_setpoint = true;
     poll();
@@ -631,6 +696,7 @@ TEST_F(HeatCoolRemoteTest, BandSavedWithCrossedEdgesIsRestoredInOrder) {
     hp->low = 23;
     hp->high = 21;
     hp->profile.save_setpoints();
+    forget_confirmed();
     reboot();
     EXPECT_FLOAT_EQ(hp->low, 21);
     EXPECT_FLOAT_EQ(hp->high, 23);
@@ -726,4 +792,97 @@ TEST_F(HeatCoolRemoteTest, UserCommandPacketsAreUnchanged) {
     EXPECT_EQ(0, std::memcmp(encoded, whole_degrees, sizeof(encoded)));
 }
 
+}  // namespace
+
+namespace {
+// Restart with restore_setpoints: band control resumes from the mode and setpoint it last
+// saw confirmed, only if the first settings reply shows exactly that with the head on.
+TEST_F(HeatCoolRemoteTest, RestartResumesWhenTheHeadShowsTheConfirmedState) {
+    reboot();
+    EXPECT_EQ(hp->mode, CLIMATE_MODE_HEAT_COOL);
+    poll();
+    EXPECT_EQ(hp->mode, CLIMATE_MODE_HEAT_COOL);
+    room = 20.5f;
+    run(3);
+    EXPECT_EQ(packets, 1);
+    expect_head("ON", "HEAT", 21);
+    EXPECT_EQ(hp->mode, CLIMATE_MODE_HEAT_COOL);
+}
+
+TEST_F(HeatCoolRemoteTest, RestartFollowsARemoteChangeMadeWhileDown) {
+    head.temperature = 25;  // the remote, while the ESP restarted
+    reboot();
+    poll();
+    EXPECT_EQ(hp->mode, CLIMATE_MODE_AUTO);
+    room = 20.5f;
+    run(20);
+    EXPECT_EQ(packets, 0);
+    expect_head("ON", "AUTO", 25);
+}
+
+TEST_F(HeatCoolRemoteTest, RestartFollowsAHeadSwitchedOffWhileDown) {
+    head.power = "OFF";
+    reboot();
+    poll();
+    EXPECT_EQ(hp->mode, CLIMATE_MODE_OFF);
+    room = 19;
+    run(20);
+    EXPECT_EQ(packets, 0);
+    EXPECT_STREQ(head.power, "OFF");
+}
+
+TEST_F(HeatCoolRemoteTest, RestartAfterAReleaseDoesNotResume) {
+    head.temperature = 25;
+    poll();
+    ASSERT_EQ(hp->mode, CLIMATE_MODE_AUTO);
+    head.temperature = 22;  // back to the last confirmed state, but band control had ended
+    reboot();
+    poll();
+    EXPECT_EQ(hp->mode, CLIMATE_MODE_AUTO);
+    room = 20.5f;
+    run(10);
+    EXPECT_EQ(packets, 0);
+}
+
+TEST_F(HeatCoolRemoteTest, RestartWithAnUnconfirmedCommandStartsFromTheStateBeforeIt) {
+    room = 20.5f;
+    head.deaf = 1;
+    poll();
+    ASSERT_TRUE(send());
+    reboot();  // before the deadline
+    poll();
+    EXPECT_EQ(hp->mode, CLIMATE_MODE_HEAT_COOL);
+    run(300);
+    EXPECT_EQ(packets, 1);  // HEAT 21 was decided again, but it is the command that was lost
+    expect_head("ON", "AUTO", 22);
+}
+}  // namespace
+
+namespace {
+TEST_F(HeatCoolRemoteTest, RestartLongAfterAGivenUpCommandStillDoesNotRepeatIt) {
+    room = 20.5f;
+    head.deaf = 1;
+    poll();
+    ASSERT_TRUE(send());
+    run(100);  // given up, and past the time a late echo is accepted
+    ASSERT_EQ(packets, 1);
+    reboot();
+    run(300);
+    EXPECT_EQ(packets, 1);
+    EXPECT_EQ(hp->mode, CLIMATE_MODE_HEAT_COOL);
+    expect_head("ON", "AUTO", 22);
+}
+
+TEST_F(HeatCoolRemoteTest, RestartLongAfterAGivenUpCommandTreatsItAsTheRemote) {
+    room = 20.5f;
+    head.deaf = 1;
+    poll();
+    ASSERT_TRUE(send());
+    run(100);
+    reboot();
+    head.mode = "HEAT";  // the remote, now choosing what band control had given up
+    head.temperature = 21;
+    poll();
+    EXPECT_EQ(hp->mode, CLIMATE_MODE_HEAT);
+}
 }  // namespace

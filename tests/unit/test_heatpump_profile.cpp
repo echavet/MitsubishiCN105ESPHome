@@ -13,6 +13,8 @@ heatpumpStatus cn105::Cn105ProtocolProfile::decode_room_status(const uint8_t* da
 
 namespace {
 
+constexpr uint8_t kVaneFlag = 0x10;  // every SET carries the vane (7e94ff2)
+
 // The head changes only the fields flagged in the real profile's SET payload.
 // The UART integration bench separately exercises framing, scheduling and ACKs.
 class BandProfile : public ::testing::Test {
@@ -50,6 +52,8 @@ protected:
         hp.profile.decode_submode();
     }
     void send(bool apply = true) {
+        // The scheduler ends the poll cycle with a settings request when the profile asks.
+        if (hp.profile.wants_settings_recheck()) settings();
         if (!hp.wantedSettings.hasChanged || !hp.can_send_settings()) return;
         auto& frame = writes.emplace_back();
         hp.profile.encode_control(frame.data());
@@ -103,7 +107,7 @@ TEST_F(BandProfile, RemoteAutoWithRequestedTargetReleasesWithoutRetry) {
     queue_cool();
     send();
     ASSERT_EQ(writes.size(), 1U);
-    EXPECT_EQ(writes.front()[6], 0x06);
+    EXPECT_EQ(writes.front()[6], 0x06 | kVaneFlag);
     ASSERT_EQ(mode, 3);
     ASSERT_EQ(target, 23);
     mode = 8;  // IR selects AUTO/23 before any settings confirmation.
@@ -120,7 +124,7 @@ TEST_F(BandProfile, UnchangedPreWritePairCannotAuthorizeARetry) {
     queue_cool();
     send(false);  // Same observations as IR returning to AUTO/21.
     polls(90);
-    EXPECT_EQ(hp.mode, CLIMATE_MODE_AUTO);
+    EXPECT_EQ(hp.mode, CLIMATE_MODE_HEAT_COOL);  // given up: AUTO/21 is kept, not fought
     EXPECT_EQ(writes.size(), 1U);
     EXPECT_EQ(mode, 8);
     EXPECT_EQ(target, 21);
@@ -170,7 +174,7 @@ TEST_F(BandProfile, LateOffAfterAnIgnoredHAWriteReconcilesAndStaysOff) {
     select_band();
     send(false);
     ASSERT_EQ(writes.size(), 1U);
-    ASSERT_EQ(writes.front()[6], 7);
+    ASSERT_EQ(writes.front()[6], 7 | kVaneFlag);
     profile_test_ms += 12000;
     settings();
     telemetry();  // A retry would now be waiting for the transmit slot.
@@ -194,12 +198,31 @@ TEST_F(BandProfile, MissingSettingsExpireAnIgnoredWriteWithoutAnotherReply) {
     hp.check_settings_timeout();
     EXPECT_EQ(hp.mode, CLIMATE_MODE_HEAT_COOL);
     ++profile_test_ms;
-    hp.check_settings_timeout();
-    EXPECT_EQ(hp.publishes, before + 1);
-    EXPECT_EQ(hp.mode, CLIMATE_MODE_AUTO);
+    hp.check_settings_timeout();  // given up without another reply
+    EXPECT_EQ(hp.publishes, before);
+    EXPECT_EQ(hp.mode, CLIMATE_MODE_HEAT_COOL);
     polls(20);
     EXPECT_EQ(writes.size(), 1U);
     EXPECT_EQ(target, 21);
+}
+
+TEST_F(BandProfile, SilentLinkAfterAHomeAssistantBandEditShowsTheLastReport) {
+    establish();
+    hp.low = 22;
+    hp.profile.control_temperature();
+    hp.wantedSettings.hasChanged = true;
+    send(false);
+    ASSERT_EQ(writes.size(), 1U);
+    const unsigned before = hp.publishes;
+    profile_test_ms += 9999;
+    hp.check_settings_timeout();
+    EXPECT_EQ(hp.mode, CLIMATE_MODE_HEAT_COOL);
+    ++profile_test_ms;
+    hp.check_settings_timeout();  // no reply at all: the request is not shown as applied
+    EXPECT_NE(hp.mode, CLIMATE_MODE_HEAT_COOL);
+    EXPECT_GT(hp.publishes, before);
+    polls(5);
+    EXPECT_EQ(writes.size(), 1U);
 }
 
 TEST_F(BandProfile, CoarseRequestedPairCannotConfirmOrExtendTheWriteDeadline) {
@@ -214,7 +237,8 @@ TEST_F(BandProfile, CoarseRequestedPairCannotConfirmOrExtendTheWriteDeadline) {
     ASSERT_EQ(hp.mode, CLIMATE_MODE_HEAT_COOL);
     profile_test_ms += 5000;
     hp.check_settings_timeout();
-    EXPECT_EQ(hp.mode, CLIMATE_MODE_AUTO);
+    EXPECT_EQ(hp.mode, CLIMATE_MODE_HEAT_COOL);  // AUTO/21 kept; COOL/23 never confirmed
+    polls(20);
     EXPECT_EQ(writes.size(), 1U);
 }
 
@@ -229,7 +253,11 @@ TEST_F(BandProfile, SustainedCoarseSettingsCannotValidateAnAutomaticSet) {
         profile_test_ms += 2000;
     }
     EXPECT_TRUE(writes.empty());
-    EXPECT_EQ(hp.mode, CLIMATE_MODE_AUTO);
+    EXPECT_EQ(hp.mode, CLIMATE_MODE_HEAT_COOL);  // nothing was written, so nothing expires
+    telemetry();
+    settings();  // half degrees again
+    send();
+    EXPECT_EQ(writes.size(), 1U);
 }
 
 TEST_F(BandProfile, SettingsWithoutATargetCannotValidateAnAutomaticSet) {
@@ -243,7 +271,7 @@ TEST_F(BandProfile, SettingsWithoutATargetCannotValidateAnAutomaticSet) {
         profile_test_ms += 2000;
     }
     EXPECT_TRUE(writes.empty());
-    EXPECT_EQ(hp.mode, CLIMATE_MODE_AUTO);
+    EXPECT_EQ(hp.mode, CLIMATE_MODE_HEAT_COOL);
 }
 
 TEST_F(BandProfile, ObservedOffCancelsAnUnsentHAOnButKeepsAnExplicitVane) {
@@ -269,11 +297,11 @@ TEST_F(BandProfile, OffCancelsQueuedAutomaticFieldsAndPreservesExplicitFan) {
     settings();
     polls(15);
     ASSERT_EQ(writes.size(), 1U);
-    EXPECT_EQ(writes.front()[6], 0x08);
+    EXPECT_EQ(writes.front()[6], 0x08 | kVaneFlag);
     EXPECT_EQ(hp.mode, CLIMATE_MODE_OFF);
 }
 
-TEST_F(BandProfile, IRVaneInGraceReleasesAndKeepsItsPosition) {
+TEST_F(BandProfile, IRVaneInGraceIsKeptByTheNextAutomaticCommand) {
     establish();
     hp.profile.set_vane_setting("SWING");
     hp.wantedSettings.hasChanged = true;
@@ -285,8 +313,10 @@ TEST_F(BandProfile, IRVaneInGraceReleasesAndKeepsItsPosition) {
     settings();
     polls(15);
     EXPECT_EQ(vane, 4);
-    EXPECT_EQ(writes.size(), 1U);
-    EXPECT_EQ(hp.mode, CLIMATE_MODE_AUTO);
+    ASSERT_EQ(writes.size(), 2U);
+    EXPECT_EQ(writes.back()[6], 0x06 | kVaneFlag);
+    EXPECT_EQ(mode, 3);
+    EXPECT_EQ(hp.mode, CLIMATE_MODE_HEAT_COOL);
 }
 
 TEST_F(BandProfile, IRVaneSupersedesAPendingVaneButPreservesTheRequestedFan) {
@@ -298,10 +328,10 @@ TEST_F(BandProfile, IRVaneSupersedesAPendingVaneButPreservesTheRequestedFan) {
     vane = 4;
     settings();
     polls(10);
-    EXPECT_EQ(hp.mode, CLIMATE_MODE_AUTO);
+    EXPECT_EQ(hp.mode, CLIMATE_MODE_HEAT_COOL);
     EXPECT_EQ(vane, 4);
     ASSERT_EQ(writes.size(), 1U);
-    EXPECT_EQ(writes.front()[6], 0x08);
+    EXPECT_EQ(writes.front()[6], 0x08 | kVaneFlag);
 }
 
 TEST_F(BandProfile, BandEditCarriesOnlyRequestedFields) {
@@ -316,7 +346,27 @@ TEST_F(BandProfile, BandEditCarriesOnlyRequestedFields) {
     vane = 4;  // IR changes the vane after the last poll.
     send();
     ASSERT_EQ(writes.size(), 2U);
-    EXPECT_EQ(writes.back()[6], 0x06);
+    EXPECT_EQ(writes.back()[6], 0x06 | kVaneFlag);
+    // Known limit, as without band control: the SET repeats the last reported vane.
+    EXPECT_EQ(vane, 7);
+    polls(5);
+    EXPECT_EQ(writes.size(), 2U);
+}
+
+TEST_F(BandProfile, BandEditKeepsAVaneTheRemoteChoseBeforeTheLastPoll) {
+    establish();
+    hp.profile.set_vane_setting("SWING");
+    hp.wantedSettings.hasChanged = true;
+    send();
+    polls(2);
+    vane = 4;
+    polls(1);
+    hp.low = 20;
+    hp.profile.control_temperature();
+    hp.wantedSettings.hasChanged = true;
+    send();
+    ASSERT_EQ(writes.size(), 2U);
+    EXPECT_EQ(writes.back()[6], 0x06 | kVaneFlag);
     EXPECT_EQ(vane, 4);
 }
 
@@ -336,7 +386,7 @@ TEST_F(BandProfile, DelayedFanReportPreservesANewerHARequest) {
     polls(10);
     EXPECT_EQ(hp.mode, CLIMATE_MODE_HEAT_COOL);
     ASSERT_EQ(writes.size(), 2U);
-    EXPECT_EQ(writes.back()[6], 8);
+    EXPECT_EQ(writes.back()[6], 8 | kVaneFlag);
     EXPECT_EQ(fan, 6);
 }
 
@@ -359,18 +409,43 @@ TEST_F(BandProfile, DelayedVaneReportPreservesANewerHARequest) {
     EXPECT_EQ(vane, 7);
 }
 
-TEST_F(BandProfile, FanOrHorizontalVaneTakeoverReleases) {
-    for (bool change_fan : {true, false}) {
-        wide = 3;
-        establish();
-        if (change_fan) fan = 2;
-        else wide = 4;
-        room = 25;
-        polls(15);
-        EXPECT_TRUE(writes.empty());
-        EXPECT_EQ(hp.mode, CLIMATE_MODE_AUTO);
-        room = 22;
-    }
+// Only mode and setpoint decide who controls the head. Airflow chosen with the remote
+// is followed and kept by the next automatic command.
+TEST_F(BandProfile, FanTakeoverIsFollowed) {
+    establish();
+    fan = 2;
+    room = 25;
+    polls(15);
+    ASSERT_EQ(writes.size(), 1U);
+    EXPECT_EQ(writes.front()[6], 0x06 | kVaneFlag);
+    EXPECT_EQ(fan, 2);
+    EXPECT_EQ(mode, 3);
+    EXPECT_EQ(hp.mode, CLIMATE_MODE_HEAT_COOL);
+}
+
+TEST_F(BandProfile, HorizontalVaneTakeoverIsFollowed) {
+    wide = 3;
+    establish();
+    wide = 4;
+    room = 25;
+    polls(15);
+    ASSERT_EQ(writes.size(), 1U);
+    EXPECT_EQ(writes.front()[7] & 1, 0);
+    EXPECT_EQ(wide, 4);
+    EXPECT_EQ(mode, 3);
+    EXPECT_EQ(hp.mode, CLIMATE_MODE_HEAT_COOL);
+}
+
+TEST_F(BandProfile, VaneTakeoverIsFollowed) {
+    vane = 2;
+    establish();
+    vane = 5;
+    room = 25;
+    polls(15);
+    ASSERT_EQ(writes.size(), 1U);
+    EXPECT_EQ(vane, 5);
+    EXPECT_EQ(mode, 3);
+    EXPECT_EQ(hp.mode, CLIMATE_MODE_HEAT_COOL);
 }
 
 TEST_F(BandProfile, ReconnectKeepsTheRemoteTarget) {
@@ -395,7 +470,7 @@ TEST_F(BandProfile, MatchingReconnectCanResumeOnNewTelemetry) {
     room = 25;
     polls(5);
     ASSERT_EQ(writes.size(), 1U);
-    EXPECT_EQ(writes.front()[6], 0x06);
+    EXPECT_EQ(writes.front()[6], 0x06 | kVaneFlag);
     EXPECT_EQ(mode, 3);
     EXPECT_EQ(target, 23);
 }
@@ -415,7 +490,7 @@ TEST_F(BandProfile, ReconnectHoldsHAOnUntilSettingsAndKeepsTheExplicitFan) {
     mode = 8;
     polls(10);
     ASSERT_EQ(writes.size(), 1U);
-    EXPECT_EQ(writes.front()[6], 8);
+    EXPECT_EQ(writes.front()[6], 8 | kVaneFlag);
     EXPECT_EQ(fan, 6);
     EXPECT_FALSE(on);
     EXPECT_EQ(hp.mode, CLIMATE_MODE_OFF);
@@ -454,7 +529,7 @@ TEST_F(BandProfile, UnchangedOffReconnectPermitsExplicitHAOnAfterTheFirstValidRe
     settings();
     send();
     ASSERT_EQ(writes.size(), 1U);
-    EXPECT_EQ(writes.front()[6], 7);
+    EXPECT_EQ(writes.front()[6], 7 | kVaneFlag);
     EXPECT_TRUE(on);
 }
 
@@ -503,7 +578,7 @@ TEST_F(BandProfile, NewRoomReadingCancelsUnsentCoolWithoutStartingTheDwell) {
     send();
     polls(10);
     ASSERT_EQ(writes.size(), 2U);
-    EXPECT_EQ(writes.back()[6], 6);
+    EXPECT_EQ(writes.back()[6], 6 | kVaneFlag);
     EXPECT_EQ(mode, 3);
 }
 
@@ -516,7 +591,7 @@ TEST_F(BandProfile, NewDirectionVetoesCoolAndWaitsForSettingsBeforeMovingTheAuto
     settings();
     send();
     ASSERT_EQ(writes.size(), 1U);
-    EXPECT_EQ(writes.front()[6], 6);
+    EXPECT_EQ(writes.front()[6], 6 | kVaneFlag);
     EXPECT_EQ(mode, 8);
     EXPECT_EQ(target, 23);
 }
@@ -549,7 +624,7 @@ TEST_F(BandProfile, OffHintSupersedesHAOnOnlyAfterAReportedOn) {
     send();
     ASSERT_TRUE(on);
     ASSERT_EQ(writes.size(), 1U);
-    ASSERT_EQ(writes.back()[6], 7);
+    ASSERT_EQ(writes.back()[6], 7 | kVaneFlag);
     settings();
 
     select_band();
@@ -593,5 +668,90 @@ TEST_F(BandProfile, OptionOffCrossedRestorePreservesTheLegacyWireTarget) {
     ASSERT_EQ(writes.size(), 1U);
     EXPECT_EQ(writes.front()[6], 4);
     EXPECT_EQ(writes.front()[19], 0xb0);
+}
+}  // namespace
+
+namespace {
+// A link drop with nothing written does not end band control.
+TEST_F(BandProfile, SettingsThatStopWithNothingPendingKeepBandControl) {
+    establish();
+    for (int i = 0; i < 60; ++i) {
+        profile_test_ms += 1000;
+        hp.check_settings_timeout();
+    }
+    EXPECT_EQ(hp.mode, CLIMATE_MODE_HEAT_COOL);
+    polls(3);
+    EXPECT_EQ(hp.mode, CLIMATE_MODE_HEAT_COOL);
+    EXPECT_TRUE(writes.empty());
+}
+
+// The settings reply that made a command eligible came before that poll's telemetry.
+// The SET only leaves after one more settings reply still showing the same state.
+TEST_F(BandProfile, QueuedCommandWaitsForASettingsReplyAfterTheTelemetry) {
+    establish();
+    queue_cool();
+    EXPECT_FALSE(hp.profile.wants_settings_recheck());
+    EXPECT_TRUE(hp.can_send_settings());
+    telemetry();  // the rest of the poll cycle
+    EXPECT_TRUE(hp.profile.wants_settings_recheck());
+    EXPECT_FALSE(hp.can_send_settings());
+    settings();
+    EXPECT_FALSE(hp.profile.wants_settings_recheck());
+    EXPECT_TRUE(hp.can_send_settings());
+}
+
+TEST_F(BandProfile, RemoteChangeJustAfterTheValidatingReplyIsNotOverwritten) {
+    for (int what = 0; what < 3; ++what) {
+        SCOPED_TRACE(what);
+        writes.clear();
+        mode = 8;
+        target = 21;
+        room = 22;
+        on = true;
+        hp.mode = CLIMATE_MODE_HEAT_COOL;
+        if (what == 0) establish();
+        else polls(3);
+        if (hp.mode != CLIMATE_MODE_HEAT_COOL) {
+            select_band();
+            send();
+            polls(8);
+            writes.clear();
+        }
+        ASSERT_EQ(hp.mode, CLIMATE_MODE_HEAT_COOL);
+        profile_test_ms += 11 * 60 * 1000;
+        queue_cool();
+        telemetry();
+        if (what == 0) target = 19;       // the remote, before the final settings request
+        if (what == 1) mode = 1;
+        if (what == 2) on = false;
+        send();
+        EXPECT_TRUE(writes.empty());
+        EXPECT_NE(hp.mode, CLIMATE_MODE_HEAT_COOL);
+        polls(5);
+        EXPECT_TRUE(writes.empty());
+    }
+}
+
+TEST_F(BandProfile, OptionOffNeverAsksForARecheck) {
+    hp.auto_band_control_ = false;
+    polls(2);
+    room = 25;
+    telemetry();
+    EXPECT_FALSE(hp.profile.wants_settings_recheck());
+    EXPECT_TRUE(hp.can_send_settings());
+}
+}  // namespace
+
+namespace {
+TEST_F(BandProfile, TelemetryFromBeforeALinkDropDecidesNothing) {
+    establish();
+    room = 25;
+    telemetry();
+    profile_test_ms += 60000;  // no settings reply for a minute
+    settings();
+    EXPECT_FALSE(hp.wantedSettings.hasChanged);
+    telemetry();
+    settings();  // a complete poll after the drop decides again
+    EXPECT_TRUE(hp.wantedSettings.hasChanged);
 }
 }  // namespace
