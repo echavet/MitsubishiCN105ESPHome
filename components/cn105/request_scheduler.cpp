@@ -56,7 +56,7 @@ bool RequestScheduler::is_empty() const {
     return requests_.empty();
 }
 
-void RequestScheduler::send_request(uint8_t code, CN105Climate* context) {
+bool RequestScheduler::send_request(uint8_t code, CN105Climate* context) {
     // Get context if not provided but callback is available
     if (!context && context_callback_) {
         context = context_callback_();
@@ -65,12 +65,12 @@ void RequestScheduler::send_request(uint8_t code, CN105Climate* context) {
     for (size_t i = 0; i < requests_.size(); ++i) {
         auto& req = requests_[i];
         if (req.code != code) continue;
-        if (req.disabled) { return; }
+        if (req.disabled) { return false; }
 
         // Check canSend if present and if context is available
         if (req.canSend && context) {
             if (!req.canSend(*context)) {
-                return;
+                return false;
             }
         }
 
@@ -116,8 +116,9 @@ void RequestScheduler::send_request(uint8_t code, CN105Climate* context) {
         }
 
         current_request_index_ = static_cast<int>(i);
-        return;
+        return true;
     }
+    return false;
 }
 
 void RequestScheduler::mark_response_seen(uint8_t code, CN105Climate* context) {
@@ -156,6 +157,7 @@ void RequestScheduler::send_next_after(uint8_t previous_code, CN105Climate* cont
         }
     }
     int idx = (start < 0) ? 0 : start + 1;
+    if (previous_code == 0x00) final_settings_sent_ = final_settings_awaiting_ = false;  // a new cycle
 
     for (; idx < static_cast<int>(requests_.size()); ++idx) {
         auto& req = requests_[idx];
@@ -190,7 +192,19 @@ void RequestScheduler::send_next_after(uint8_t previous_code, CN105Climate* cont
         return;
     }
 
-    // No more requests → end the cycle
+    // No more requests → end the cycle, after one more settings request if asked for
+    if (send_final_settings_request(context)) return;
+    end_cycle();
+}
+
+bool RequestScheduler::send_final_settings_request(CN105Climate* context) {
+    if (final_settings_sent_ || !final_settings_check_ || !final_settings_check_()) return false;
+    final_settings_sent_ = true;
+    final_settings_awaiting_ = send_request(SETTINGS_CODE, context);
+    return final_settings_awaiting_;
+}
+
+void RequestScheduler::end_cycle() {
     if (terminate_callback_) {
         terminate_callback_();
     }
@@ -213,10 +227,18 @@ bool RequestScheduler::process_response(uint8_t code, CN105Climate* context) {
     if (!handled) return false;
 
     mark_response_seen(code, context);
+    // The reply to the final settings request ends the cycle instead of restarting it.
+    const bool final_reply = final_settings_awaiting_ && code == SETTINGS_CODE;
+    if (final_reply) final_settings_awaiting_ = false;
     // Let the line go idle before the next write (see RESPONSE_GAP_MS). send_next_after()
     // also ends the cycle, and ending it can write the remote temperature packet.
     if (timeout_callback_) {
-        timeout_callback_(next_timeout_name_, RESPONSE_GAP_MS, [this, code]() { this->send_next_after(code); });
+        timeout_callback_(next_timeout_name_, RESPONSE_GAP_MS, [this, code, final_reply]() {
+            if (final_reply) this->end_cycle();
+            else this->send_next_after(code);
+        });
+    } else if (final_reply) {
+        end_cycle();
     } else {
         send_next_after(code, context);
     }

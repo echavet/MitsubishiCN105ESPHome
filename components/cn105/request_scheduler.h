@@ -134,6 +134,11 @@ namespace esphome {
          */
         const InfoRequest* awaiting_request() const;
 
+        // Asked once at the end of each cycle. When it returns true, the cycle ends with
+        // one more settings (0x02) request, so that the reply read last before a write
+        // is a settings reply. Unset or false: the cycle ends as before.
+        void set_final_settings_check(std::function<bool()> check) { final_settings_check_ = std::move(check); }
+
         /**
          * @brief Method to call in the main loop to manage timeouts
          *Note: Timeout management is currently managed via callbacks,
@@ -155,7 +160,14 @@ namespace esphome {
          * @param code The code of the request to send
          * @param context CN105Climate context to check canSend (can be nullptr)
          */
-        void send_request(uint8_t code, CN105Climate* context = nullptr);
+        bool send_request(uint8_t code, CN105Climate* context = nullptr);
+        bool send_final_settings_request(CN105Climate* context);
+        void end_cycle();
+
+        static constexpr uint8_t SETTINGS_CODE = 0x02;
+        std::function<bool()> final_settings_check_;
+        bool final_settings_sent_ = false;      // the final request of this cycle has been sent
+        bool final_settings_awaiting_ = false;  // ... and its reply has not arrived
     };
 
 }

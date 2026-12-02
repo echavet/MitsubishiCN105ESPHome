@@ -97,6 +97,8 @@ CN105Climate::CN105Climate(uart::UARTComponent* uart, bool lossnay) :
 
 void CN105Climate::registerInfoRequests() {
     scheduler_.clear_requests();
+    // The profile can ask for a settings reply right before a write it has queued.
+    scheduler_.set_final_settings_check([this]() { return this->profile_->wants_settings_recheck(); });
 
     // 0x02 Settings
     InfoRequest r_settings("settings", "Settings", 0x02, 3, 0);
