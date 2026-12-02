@@ -50,7 +50,7 @@ protected:
         hp.profile.decode_submode();
     }
     void send(bool apply = true) {
-        if (!hp.wantedSettings.hasChanged) return;
+        if (!hp.wantedSettings.hasChanged || !hp.can_send_settings()) return;
         auto& frame = writes.emplace_back();
         hp.profile.encode_control(frame.data());
         if (apply) {
@@ -281,6 +281,64 @@ TEST_F(BandProfile, MatchingReconnectCanResumeOnNewTelemetry) {
     EXPECT_EQ(writes.front()[6], 0x06);
     EXPECT_EQ(mode, 3);
     EXPECT_EQ(target, 23);
+}
+
+TEST_F(BandProfile, ReconnectHoldsHAOnUntilSettingsAndKeepsTheExplicitFan) {
+    establish();
+    select_band();  // Queued while the transport was disconnected.
+    hp.fan_mode = CLIMATE_FAN_HIGH;
+    hp.profile.control_fan();
+    on = false;
+    hp.currentSettings.resetSettings();
+    hp.profile.reset();  // Handshake, before the next settings poll.
+    send();
+    EXPECT_TRUE(writes.empty());
+    mode = 0xff;
+    settings();  // A known ON -> OFF is authoritative even with an invalid mode.
+    mode = 8;
+    polls(10);
+    ASSERT_EQ(writes.size(), 1U);
+    EXPECT_EQ(writes.front()[6], 8);
+    EXPECT_EQ(fan, 6);
+    EXPECT_FALSE(on);
+    EXPECT_EQ(hp.mode, CLIMATE_MODE_OFF);
+}
+
+TEST_F(BandProfile, ReconnectRejectsAnOfflineBandEditAfterIRChangesTheTarget) {
+    establish();
+    hp.low = 19;
+    hp.profile.control_temperature();
+    hp.profile.set_vane_setting("SWING");
+    hp.wantedSettings.hasChanged = true;
+    target = 20;  // Only the target changed on the remote.
+    hp.currentSettings.resetSettings();
+    hp.profile.reset();
+    send();
+    EXPECT_TRUE(writes.empty());
+    polls(10);
+    ASSERT_EQ(writes.size(), 1U);
+    EXPECT_EQ(writes.front()[6], 0x10);
+    EXPECT_EQ(vane, 7);
+    EXPECT_EQ(target, 20);
+    EXPECT_EQ(hp.mode, CLIMATE_MODE_AUTO);
+}
+
+TEST_F(BandProfile, UnchangedOffReconnectPermitsExplicitHAOnAfterTheFirstValidReply) {
+    on = false;
+    settings();
+    hp.currentSettings.resetSettings();
+    hp.profile.reset();
+    select_band();  // This call came between the handshake and its first settings reply.
+    mode = 0xff;
+    settings();
+    send();
+    EXPECT_TRUE(writes.empty());
+    mode = 8;
+    settings();
+    send();
+    ASSERT_EQ(writes.size(), 1U);
+    EXPECT_EQ(writes.front()[6], 7);
+    EXPECT_TRUE(on);
 }
 
 TEST_F(BandProfile, RestoredBandCannotTakeOverRemoteHeat) {

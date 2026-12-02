@@ -82,7 +82,7 @@ void CN105Climate::loop() {
         if (!can_talk_to_hp) {
             return;
         }
-        if ((this->wantedSettings.hasChanged) && (!this->loopCycle.isCycleRunning())) {
+        if (this->wantedSettings.hasChanged && !this->loopCycle.isCycleRunning() && this->profile_->can_send_settings()) {
             this->checkPendingWantedSettings();
         } else if ((this->wantedRunStates.hasChanged) && (!this->loopCycle.isCycleRunning())) {
             this->checkPendingWantedRunStates();

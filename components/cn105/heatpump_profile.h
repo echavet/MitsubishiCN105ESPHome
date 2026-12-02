@@ -48,6 +48,7 @@ class HeatPumpProfile final : public Cn105ProtocolProfile {
     void save_setpoints() override;
     void sanitize_setpoints() override;
     void reset() override;
+    bool can_send_settings() const override;
     void reevaluate_heat_cool(bool direction_reply = false) override;
 
  private:
@@ -83,7 +84,8 @@ class HeatPumpProfile final : public Cn105ProtocolProfile {
     const char* expected_wide_vane_ = nullptr;
     bool telemetry_received_ = false;  // room/status or submode since the last settings reply
     bool direction_received_ = false;
-    bool last_report_on_ = false;  // power from the last valid settings reply, including while HA waits
+    heatpumpSettings last_report_;  // raw ownership evidence survives the driver's reconnect cache reset
+    bool waiting_for_settings_ = false;
     bool heat_cool_queued_ = false;  // wantedSettings holds a mode and setpoint band control queued on its own
     bool heat_cool_request_queued_ = false;  // ... or one a HEAT_COOL request from Home Assistant queued
     bool setting_written_ = false;            // a packet with power, mode or setpoint has been written

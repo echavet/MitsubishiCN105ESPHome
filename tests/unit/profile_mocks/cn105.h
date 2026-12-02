@@ -99,6 +99,7 @@ struct CN105Climate {
         currentStatus = status;
         profile.reevaluate_heat_cool();
     }
+    bool can_send_settings() const { return profile.can_send_settings(); }
     void publish_state() {}
     void debugSettings(const char*, heatpumpSettings&) {}
     void setActionIfOperatingAndCompressorIsActiveTo(climate::ClimateAction value) { action = value; }

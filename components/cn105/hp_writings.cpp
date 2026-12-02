@@ -226,6 +226,8 @@ void CN105Climate::publishWantedRunStatesStateToHA() {
 
 
 void CN105Climate::sendWantedSettingsDelegate() {
+    // On ESP8266 the mutex can defer this callback past a reconnect or a handoff.
+    if (!this->profile_->can_send_settings()) return;
     this->wantedSettings.hasBeenSent = true;
     this->lastSend = CUSTOM_MILLIS;
     ESP_LOGI(TAG, "sending wantedSettings..");

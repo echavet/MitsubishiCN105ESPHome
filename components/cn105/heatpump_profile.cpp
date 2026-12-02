@@ -186,13 +186,25 @@ void HeatPumpProfile::decode_settings() {
         bool airflow_changed = changed_air_setting(expected_fan_, fan_opt.value_or(nullptr), hp_.wantedSettings.fan, managed);
         airflow_changed |= changed_air_setting(expected_vane_, vane_opt.value_or(nullptr), hp_.wantedSettings.vane, managed);
         airflow_changed |= changed_air_setting(expected_wide_vane_, reported_wide_vane, hp_.wantedSettings.wideVane, managed);
-        released = managed && (airflow_changed || heat_cool_.drive() == cn105_protocol::HeatCoolDrive::NONE ||
+        // The handshake clears currentSettings. Only an unchanged, complete first
+        // report can authorize an HA request left in the queue across that boundary.
+        const bool reconnect_changed = waiting_for_settings_ && heat_cool_request_queued_ &&
+            (last_report_.power != receivedSettings.power || last_report_.mode != receivedSettings.mode ||
+             last_report_.iSee != receivedSettings.iSee || !carries_temperature || coarse ||
+             last_report_.temperature != receivedSettings.temperature);
+        released = managed && (airflow_changed || reconnect_changed || heat_cool_.drive() == cn105_protocol::HeatCoolDrive::NONE ||
             HeatPumpProtocol::heat_cool_released(heat_cool_, receivedSettings, carries_temperature, CUSTOM_MILLIS,
                                                  hp_.get_update_interval(), coarse));
+        waiting_for_settings_ = false;
+        last_report_.mode = receivedSettings.mode;
+        last_report_.iSee = receivedSettings.iSee;
     }
     // A valid OFF transition is authoritative even when the mode byte is unknown.
-    if (managed && power_opt && power_byte == POWER[0] && last_report_on_) released = true;
-    if (power_opt) last_report_on_ = power_byte == POWER[1];
+    if (managed && power_opt && power_byte == POWER[0] && last_report_.power == POWER_MAP[1]) released = true;
+    if (hp_.auto_band_control_ && !waiting_for_settings_) {
+        if (power_opt) last_report_.power = *power_opt;
+        last_report_.temperature = valid_settings && carries_temperature && !coarse ? receivedSettings.temperature : NAN;
+    }
     if (released) this->releaseHeatCool(receivedSettings);
     hp_.heatpumpUpdate(receivedSettings);
     // Room and direction are polled after settings. Validate that decision against
@@ -326,7 +338,7 @@ bool HeatPumpProfile::decode_submode() {
             // A newer OFF indication can still arrive between validation and TX.
             // Let the next 0x02 supply the authoritative power and mode for HA.
             telemetry_received_ = direction_received_ = false;
-            if (heat_cool_queued_ || (heat_cool_request_queued_ && last_report_on_)) {
+            if (heat_cool_queued_ || (heat_cool_request_queued_ && last_report_.power == POWER_MAP[1])) {
                 this->releaseHeatCool(hp_.currentSettings);
                 this->update_action();
                 climate_changed = true;
@@ -1133,7 +1145,13 @@ void HeatPumpProfile::reset() {
     if (heat_cool_queued_) HeatPumpProtocol::cancel_heat_cool(hp_.wantedSettings);
     heat_cool_queued_ = false;
     telemetry_received_ = direction_received_ = false;
+    waiting_for_settings_ = hp_.auto_band_control_;
     heat_cool_.reconnected(CUSTOM_MILLIS);
+}
+
+bool HeatPumpProfile::can_send_settings() const {
+    return !hp_.auto_band_control_ ||
+        (hp_.wantedSettings.hasChanged && !(waiting_for_settings_ && heat_cool_request_queued_));
 }
 
 void HeatPumpProfile::reevaluate_heat_cool(bool direction_reply) {
