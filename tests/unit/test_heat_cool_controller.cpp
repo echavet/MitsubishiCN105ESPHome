@@ -188,6 +188,23 @@ TEST_F(HeatCoolControllerTest, GivenUpCommandLeavesOnADifferentDecision) {
     expect_request(HeatCoolDrive::COOL, 23);
 }
 
+TEST_F(HeatCoolControllerTest, RoomReplyAloneDoesNotEndTheWaitAfterAGivenUpCommand) {
+    room = 20.5f;
+    expect_command(HeatCoolDrive::HEAT, 21);
+    room = 24;
+    now += 10 * 60 * 1000;
+    expect_request(HeatCoolDrive::AUTO, 22);
+    now += 10000;
+    expect_given_up(HeatCoolDrive::HEAT);
+    room = 20.5f;
+    now += 2000;
+    EXPECT_FALSE(update(false, false).has_value());  // room reply only, e.g. after a link drop
+    room = 24;
+    now += 10 * 60 * 1000;
+    EXPECT_FALSE(update(false, false).has_value());
+    EXPECT_FALSE(update().has_value());  // the same decision on a complete poll is still not repeated
+}
+
 TEST_F(HeatCoolControllerTest, ChangedStateAtTheDeadlineIsForeign) {
     room = 20.5f;
     expect_request(HeatCoolDrive::HEAT, 21);
