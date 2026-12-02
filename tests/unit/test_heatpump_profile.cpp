@@ -27,7 +27,7 @@ protected:
         profile_test_ms = 100000;
         test_preferences.records.clear();
     }
-    void settings(bool whole = false) {
+    void settings(bool whole = false, bool missing = false) {
         std::fill_n(hp.data, sizeof(hp.data), 0);
         hp.data[0] = 2;
         hp.data[3] = on;
@@ -36,7 +36,7 @@ protected:
         hp.data[7] = vane;
         hp.data[10] = wide;
         hp.data[5] = static_cast<uint8_t>(31 - static_cast<int>(target));
-        hp.data[11] = whole ? 0 : static_cast<uint8_t>(128 + 2 * target);
+        hp.data[11] = missing ? 0x80 : whole ? 0 : static_cast<uint8_t>(128 + 2 * target);
         hp.profile.decode_settings();
     }
     void telemetry(uint8_t direction = 2) {
@@ -166,6 +166,69 @@ TEST_F(BandProfile, LateOffAfterAnIgnoredHAWriteReconcilesAndStaysOff) {
     EXPECT_STREQ(hp.currentSettings.power, "OFF");
     EXPECT_EQ(writes.size(), 1U);
     EXPECT_FALSE(on);
+}
+
+TEST_F(BandProfile, MissingSettingsExpireAnIgnoredWriteWithoutAnotherReply) {
+    profile_test_ms = UINT32_MAX - 26000;
+    establish();
+    hp.update_interval_ = 5000;  // Three intervals exceed the ten-second floor.
+    queue_cool();
+    send(false);
+    const unsigned before = hp.publishes;
+    profile_test_ms += 14999;
+    hp.check_settings_timeout();
+    EXPECT_EQ(hp.mode, CLIMATE_MODE_HEAT_COOL);
+    ++profile_test_ms;
+    hp.check_settings_timeout();
+    EXPECT_EQ(hp.publishes, before + 1);
+    EXPECT_EQ(hp.mode, CLIMATE_MODE_AUTO);
+    polls(20);
+    EXPECT_EQ(writes.size(), 1U);
+    EXPECT_EQ(target, 21);
+}
+
+TEST_F(BandProfile, CoarseRequestedPairCannotConfirmOrExtendTheWriteDeadline) {
+    establish();
+    queue_cool();
+    send();
+    settings(true);  // COOL/23 happens to be an integer, but is reported with lower precision.
+    mode = 8;
+    target = 21;
+    profile_test_ms += 5000;
+    settings();  // A delayed complete pre-write pair is still allowed while unconfirmed.
+    ASSERT_EQ(hp.mode, CLIMATE_MODE_HEAT_COOL);
+    profile_test_ms += 5000;
+    hp.check_settings_timeout();
+    EXPECT_EQ(hp.mode, CLIMATE_MODE_AUTO);
+    EXPECT_EQ(writes.size(), 1U);
+}
+
+TEST_F(BandProfile, SustainedCoarseSettingsCannotValidateAnAutomaticSet) {
+    establish();
+    room = 25;
+    for (int i = 0; i < 6; ++i) {
+        telemetry();
+        settings(true);
+        hp.check_settings_timeout();
+        send();
+        profile_test_ms += 2000;
+    }
+    EXPECT_TRUE(writes.empty());
+    EXPECT_EQ(hp.mode, CLIMATE_MODE_AUTO);
+}
+
+TEST_F(BandProfile, SettingsWithoutATargetCannotValidateAnAutomaticSet) {
+    establish();
+    room = 25;
+    for (int i = 0; i < 6; ++i) {
+        telemetry();
+        settings(false, true);  // 0x80 repeats the cached temperature in the UI.
+        hp.check_settings_timeout();
+        send();
+        profile_test_ms += 2000;
+    }
+    EXPECT_TRUE(writes.empty());
+    EXPECT_EQ(hp.mode, CLIMATE_MODE_AUTO);
 }
 
 TEST_F(BandProfile, ObservedOffCancelsAnUnsentHAOnButKeepsAnExplicitVane) {

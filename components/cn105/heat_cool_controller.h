@@ -180,6 +180,7 @@ class HeatCoolController {
     /// start from OFF, DRY or FAN, so until then a reply can show a state band control
     /// does not run in, such as the power without the mode.
     bool in_flight() const { return awaiting_ && written_ && user_request_; }
+    bool awaiting_readback() const { return awaiting_ && written_; }
 
     /// The packet that carries the last returned command has been written.
     /// @param target  the setpoint a reply shows for the bytes that were written. The

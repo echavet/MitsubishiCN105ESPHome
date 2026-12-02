@@ -78,7 +78,9 @@ void CN105Climate::loop() {
     // We still continue to read/process the input in order to detect 0x7A/0x7B (connection success).
     const bool can_talk_to_hp = this->isHeatpumpConnected();
 
-    if (!this->processInput()) {                                            // if we don't get any input: no read op
+    const bool received = this->processInput();
+    this->profile_->check_settings_timeout();
+    if (!received) {
         if (!can_talk_to_hp) {
             return;
         }

@@ -193,7 +193,7 @@ void HeatPumpProfile::decode_settings() {
         // report can authorize an HA request left in the queue across that boundary.
         const bool reconnect_changed = waiting_for_settings_ && heat_cool_request_queued_ &&
             (last_report_.power != receivedSettings.power || last_report_.mode != receivedSettings.mode ||
-             last_report_.iSee != receivedSettings.iSee || !carries_temperature || coarse ||
+             last_report_.iSee != receivedSettings.iSee || !last_report_precise_ || !carries_temperature || coarse ||
              last_report_.temperature != receivedSettings.temperature);
         released = managed && (airflow_changed || reconnect_changed || heat_cool_.drive() == cn105_protocol::HeatCoolDrive::NONE ||
             HeatPumpProtocol::heat_cool_released(heat_cool_, receivedSettings, carries_temperature, CUSTOM_MILLIS,
@@ -201,14 +201,17 @@ void HeatPumpProfile::decode_settings() {
         waiting_for_settings_ = false;
         last_report_.mode = receivedSettings.mode;
         last_report_.iSee = receivedSettings.iSee;
+        if (carries_temperature && !coarse && !heat_cool_.awaiting_readback()) settings_watch_ms_ = CUSTOM_MILLIS;
     }
     // A valid OFF transition is authoritative even when the mode byte is unknown.
     if (managed && power_opt && power_byte == POWER[0] && last_report_.power == POWER_MAP[1]) released = true;
     if (hp_.auto_band_control_ && !waiting_for_settings_) {
         if (power_opt) last_report_.power = *power_opt;
-        last_report_.temperature = valid_settings && carries_temperature && !coarse ? receivedSettings.temperature : NAN;
+        last_report_precise_ = valid_settings && carries_temperature && !coarse;
+        last_report_.temperature = valid_settings && carries_temperature ? receivedSettings.temperature : NAN;
     }
     if (released) this->releaseHeatCool(receivedSettings);
+    if (heat_cool_queued_ && (!valid_settings || !carries_temperature || coarse)) this->cancelAutomaticCommand();
     hp_.heatpumpUpdate(receivedSettings);
     // Room and direction are polled after settings. Validate that decision against
     // the following complete, running 0x02 before making a SET eligible for loop().
@@ -592,6 +595,7 @@ void HeatPumpProfile::encode_control(uint8_t* packet) {
 
 void HeatPumpProfile::apply_wanted_settings() {
 
+    if (heat_cool_queued_ || heat_cool_request_queued_) settings_watch_ms_ = CUSTOM_MILLIS;
     // Start the dwell and readback clocks for an automatic drive only at TX.
     if (heat_cool_queued_) {
         heat_cool_.requested(heat_cool_queued_->drive, heat_cool_queued_->setpoint, false, CUSTOM_MILLIS);
@@ -1108,6 +1112,7 @@ bool HeatPumpProfile::queueHeatCoolCommand(bool user_command, bool direction_rep
                                                 hp_.wantedSettings.hasChanged || hp_.wantedSettings.hasBeenSent);
     if (!command) return false;
     if (user_command) {
+        settings_watch_ms_ = CUSTOM_MILLIS;
         const float target = HeatPumpProtocol::readback_temperature(command->setpoint, use_temperature_encoding_b_,
                                                                     hp_.use_msz_a24na_setpoint_table_);
         heat_cool_.requested(command->drive, target, true, CUSTOM_MILLIS);
@@ -1135,8 +1140,8 @@ void HeatPumpProfile::orderHeatCoolBand() {
 
 void HeatPumpProfile::releaseHeatCool(const heatpumpSettings& settings) {
     // Follow the head until Home Assistant selects HEAT_COOL again.
-    ESP_LOGI("control", "HEAT_COOL band control stops: the unit reports %s, %s at %.1f C, which was not requested",
-        settings.power, settings.mode, settings.temperature);
+    ESP_LOGI("control", "Leaving HEAT_COOL. Last reported power %s, mode %s, target %.1f C",
+        settings.power ? settings.power : "unknown", settings.mode ? settings.mode : "unknown", settings.temperature);
     if (heat_cool_queued_ || heat_cool_request_queued_) {
         // Only the explicit HEAT_COOL selection owns the queued ON. Preserve any
         // independent fan, vane or power-off request sharing this transmit slot.
@@ -1160,8 +1165,7 @@ void HeatPumpProfile::releaseHeatCool(const heatpumpSettings& settings) {
 void HeatPumpProfile::reset() {
     // A command queued for the session that ended was decided on what that session reported.
     if (heat_cool_queued_) {
-        HeatPumpProtocol::cancel_heat_cool(hp_.wantedSettings);
-        heat_cool_queued_.reset();
+        this->cancelAutomaticCommand();
         heat_cool_ = {};
     }
     telemetry_received_ = direction_received_ = false;
@@ -1174,6 +1178,26 @@ bool HeatPumpProfile::can_send_settings() const {
         (hp_.wantedSettings.hasChanged && !(waiting_for_settings_ && heat_cool_request_queued_));
 }
 
+void HeatPumpProfile::check_settings_timeout() {
+    if (!this->managesHeatCool() ||
+        !cn105_protocol::HeatCoolController::readback_expired(CUSTOM_MILLIS - settings_watch_ms_, hp_.get_update_interval())) return;
+    ESP_LOGW("control", "No confirmed HEAT_COOL settings before the readback deadline");
+    this->releaseHeatCool(last_report_);
+    this->reconcile_power_mode(last_report_, true);
+    if (last_report_.mode && std::isfinite(last_report_.temperature)) {
+        this->update_target_temperatures(last_report_.temperature);
+        hp_.currentSettings.temperature = last_report_.temperature;
+    }
+    this->update_action();
+    hp_.publish_state();
+}
+
+void HeatPumpProfile::cancelAutomaticCommand() {
+    HeatPumpProtocol::cancel_heat_cool(hp_.wantedSettings);
+    hp_.wantedSettings.last_user_temperature_ms = 0;
+    heat_cool_queued_.reset();
+}
+
 void HeatPumpProfile::reevaluate_heat_cool(bool direction_reply) {
     if (!this->managesHeatCool()) return;
     telemetry_received_ = true;
@@ -1182,9 +1206,7 @@ void HeatPumpProfile::reevaluate_heat_cool(bool direction_reply) {
         // New telemetry may veto a validated SET. A replacement still needs a later 0x02.
         const auto next = this->heatCoolDecision(false, true, false);
         if (!next || next->drive != heat_cool_queued_->drive || next->setpoint != heat_cool_queued_->setpoint) {
-            HeatPumpProtocol::cancel_heat_cool(hp_.wantedSettings);
-            hp_.wantedSettings.last_user_temperature_ms = 0;
-            heat_cool_queued_.reset();
+            this->cancelAutomaticCommand();
         }
     }
 }

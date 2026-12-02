@@ -49,6 +49,7 @@ class HeatPumpProfile final : public Cn105ProtocolProfile {
     void sanitize_setpoints() override;
     void reset() override;
     bool can_send_settings() const override;
+    void check_settings_timeout() override;
     void reevaluate_heat_cool(bool direction_reply = false) override;
 
  private:
@@ -88,7 +89,9 @@ class HeatPumpProfile final : public Cn105ProtocolProfile {
     bool telemetry_received_ = false;  // room/status or submode since the last settings reply
     bool direction_received_ = false;
     heatpumpSettings last_report_;  // raw ownership evidence survives the driver's reconnect cache reset
+    bool last_report_precise_ = false;
     bool waiting_for_settings_ = false;
+    uint32_t settings_watch_ms_ = 0;
     std::optional<cn105_protocol::HeatCoolCommand> heat_cool_queued_;  // unsent automatic decision
     bool heat_cool_request_queued_ = false;  // ... or one a HEAT_COOL request from Home Assistant queued
     bool setting_written_ = false;            // a packet with power, mode or setpoint has been written
@@ -96,6 +99,7 @@ class HeatPumpProfile final : public Cn105ProtocolProfile {
     bool managesHeatCool() const;
     void requestHeatCool(bool switch_on);
     bool queueHeatCoolCommand(bool user_command, bool direction_reply, bool switch_on = false);
+    void cancelAutomaticCommand();
     std::optional<cn105_protocol::HeatCoolCommand> heatCoolDecision(bool user_command, bool direction_reply, bool pending);
     void orderHeatCoolBand();
     void releaseHeatCool(const heatpumpSettings& settings);
