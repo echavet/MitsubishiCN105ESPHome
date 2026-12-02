@@ -68,13 +68,13 @@ struct HeatPumpProtocol {
         return std::trunc(temperature);
     }
     // Whether a settings reply carries a setpoint of its own. decode_temperature() repeats
-    // the previous value otherwise, and a whole-degree reply from a head that reports
-    // half degrees is a coarser reading of the same setpoint.
-    static bool carries_temperature(const uint8_t* data, bool special_table, bool encoding_b_latched) {
+    // the previous value otherwise. A valid whole-degree field is still evidence
+    // when an earlier reply used half degrees.
+    static bool carries_temperature(const uint8_t* data, bool special_table) {
         if (special_table) return true;
         if (data[11] == 0x80) return false;
         if (data[11] != 0x00) return true;
-        return !encoding_b_latched && cn105_protocol::lookup_value_opt(TEMP_MAP, TEMP, 16, data[5]).has_value();
+        return cn105_protocol::lookup_value_opt(TEMP_MAP, TEMP, 16, data[5]).has_value();
     }
     // A settings reply for a head under band control. True when band control has to
     // stop: another controller chose what the reply shows, or the head is off although

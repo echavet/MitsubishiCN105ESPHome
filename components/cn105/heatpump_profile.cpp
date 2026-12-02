@@ -64,12 +64,8 @@ void HeatPumpProfile::decode_settings() {
     ESP_LOGD("Decoder", "[iSee  : %d]", receivedSettings.iSee);
     ESP_LOGD("Decoder", "[Mode  : %s]", receivedSettings.mode);
 
-    const bool half_degrees_known = this->use_temperature_encoding_b_latched_;
     receivedSettings.temperature = this->decodeSettingsTemperature(hp_.data);
-    // Setpoints read in whole degrees so far were coarser readings of the same ones.
-    if (!half_degrees_known && this->use_temperature_encoding_b_latched_) heat_cool_.precision_changed();
-    const bool carries_temperature = HeatPumpProtocol::carries_temperature(hp_.data,
-        hp_.use_msz_a24na_setpoint_table_, this->use_temperature_encoding_b_latched_);
+    const bool carries_temperature = HeatPumpProtocol::carries_temperature(hp_.data, hp_.use_msz_a24na_setpoint_table_);
     settings_carry_temperature_ = carries_temperature;
 
     ESP_LOGD("Decoder", "[Temp °C: %f]", receivedSettings.temperature);
@@ -173,15 +169,12 @@ void HeatPumpProfile::decode_settings() {
     // --- AIRFLOW CONTROL END
 
     // Only a reply whose power and mode bytes were read can tell who set the head.
-    const bool released = this->managesHeatCool() && power_opt && mode_opt &&
+    const bool switched_off = power_opt && power_byte == POWER[0] && last_report_on_;
+    const bool released = this->managesHeatCool() && (switched_off || (power_opt && mode_opt &&
         HeatPumpProtocol::heat_cool_released(heat_cool_, receivedSettings, carries_temperature, CUSTOM_MILLIS,
-                                             hp_.get_update_interval());
+                                             hp_.get_update_interval())));
+    if (power_opt) last_report_on_ = power_byte == POWER[1];
     if (released) this->releaseHeatCool(receivedSettings);
-    if (heat_cool_queued_ && !heat_cool_.queued()) {
-        // The reply shows the request after all. Its repeat has nothing left to do.
-        HeatPumpProtocol::cancel_heat_cool(hp_.wantedSettings);
-        heat_cool_queued_ = false;
-    }
     hp_.heatpumpUpdate(receivedSettings);
     if (released) {
         this->update_action();
@@ -352,13 +345,6 @@ void HeatPumpProfile::decode_hvac_options() {
 }
 
 void HeatPumpProfile::apply_received_settings(heatpumpSettings& settings) {
-
-    if (heat_cool_queued_ && HeatPumpProtocol::supersedes_queued_heat_cool(settings)) {
-        // The remote switched the head off before the queued command was written.
-        ESP_LOGD("control", "HEAT_COOL drops its queued command: the unit reports %s %s", settings.power, settings.mode);
-        HeatPumpProtocol::cancel_heat_cool(hp_.wantedSettings);
-        heat_cool_queued_ = false;
-    }
 
     // A HEAT_COOL request Home Assistant made is judged by its readback, with a deadline.
     // Until then a reply can show the state from before it or half of it, such as the
@@ -1080,7 +1066,13 @@ void HeatPumpProfile::releaseHeatCool(const heatpumpSettings& settings) {
     // way DRY, FAN and OFF are followed, until Home Assistant selects HEAT_COOL again.
     ESP_LOGI("control", "HEAT_COOL band control stops: the unit reports %s, %s at %.1f C, which was not requested",
         settings.power, settings.mode, settings.temperature);
-    if (heat_cool_queued_) HeatPumpProtocol::cancel_heat_cool(hp_.wantedSettings);
+    if (heat_cool_queued_ || heat_cool_request_queued_) {
+        // Only the explicit HEAT_COOL selection owns the queued ON. Preserve any
+        // independent fan, vane or power-off request sharing this transmit slot.
+        if (heat_cool_request_queued_ && hp_.wantedSettings.power && strcmp(hp_.wantedSettings.power, "ON") == 0) hp_.wantedSettings.power = nullptr;
+        HeatPumpProtocol::cancel_heat_cool(hp_.wantedSettings);
+    }
+    hp_.wantedSettings.last_user_temperature_ms = 0;
     heat_cool_queued_ = false;
     heat_cool_request_queued_ = false;
     hp_.mode = HeatPumpProtocol::released_mode(settings.power, settings.mode);
