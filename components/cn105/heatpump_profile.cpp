@@ -326,7 +326,7 @@ bool HeatPumpProfile::decode_submode() {
             // A newer OFF indication can still arrive between validation and TX.
             // Let the next 0x02 supply the authoritative power and mode for HA.
             telemetry_received_ = direction_received_ = false;
-            if (heat_cool_queued_) {
+            if (heat_cool_queued_ || (heat_cool_request_queued_ && last_report_on_)) {
                 this->releaseHeatCool(hp_.currentSettings);
                 this->update_action();
                 climate_changed = true;

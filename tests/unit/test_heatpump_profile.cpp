@@ -324,6 +324,35 @@ TEST_F(BandProfile, OffSubmodeAfterValidationCancelsBeforeTransmit) {
     EXPECT_EQ(hp.mode, CLIMATE_MODE_OFF);
 }
 
+TEST_F(BandProfile, OffHintSupersedesHAOnOnlyAfterAReportedOn) {
+    on = false;
+    settings();
+    select_band();
+    auto off_hint = [&] {
+        std::fill_n(hp.data, sizeof(hp.data), 0);
+        hp.data[0] = 9;
+        hp.data[3] = 0x10;
+        hp.profile.decode_submode();
+    };
+    off_hint();  // HA explicitly started from OFF.
+    send();
+    ASSERT_TRUE(on);
+    ASSERT_EQ(writes.size(), 1U);
+    ASSERT_EQ(writes.back()[6], 7);
+    settings();
+
+    select_band();
+    hp.profile.set_vane_setting("SWING");
+    on = false;  // IR switched the running unit off after the HA call.
+    off_hint();
+    send();
+    polls(10);
+    ASSERT_EQ(writes.size(), 2U);
+    EXPECT_EQ(writes.back()[6], 0x10);
+    EXPECT_EQ(hp.mode, CLIMATE_MODE_OFF);
+    EXPECT_FALSE(on);
+}
+
 TEST_F(BandProfile, InfiniteBandEditLeavesTheQueueAndSlidersAlone) {
     establish();
     ClimateCall invalid;
