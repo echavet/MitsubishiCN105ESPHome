@@ -39,14 +39,14 @@ protected:
         hp.data[11] = whole ? 0 : static_cast<uint8_t>(128 + 2 * target);
         hp.profile.decode_settings();
     }
-    void telemetry() {
+    void telemetry(uint8_t direction = 2) {
         uint8_t data[16]{};
         data[0] = 3;
         data[6] = static_cast<uint8_t>(128 + 2 * room);
         hp.statusChanged(hp.profile.decode_room_status(data, hp.currentStatus));
         std::fill_n(hp.data, sizeof(hp.data), 0);
         hp.data[0] = 9;
-        hp.data[5] = 2;  // AUTO_HEAT, including on heads that give no OFF hint
+        hp.data[5] = direction;  // AUTO_HEAT by default, including on heads that give no OFF hint
         hp.profile.decode_submode();
     }
     void send(bool apply = true) {
@@ -405,6 +405,42 @@ TEST_F(BandProfile, RemoteOffBetweenSettingsAndTelemetryNeedsNoSubmodeHint) {
     EXPECT_TRUE(writes.empty());
     EXPECT_EQ(hp.mode, CLIMATE_MODE_OFF);
     EXPECT_FALSE(on);
+}
+
+TEST_F(BandProfile, NewRoomReadingCancelsUnsentCoolWithoutStartingTheDwell) {
+    establish();
+    queue_cool();
+    hp.profile.set_vane_setting("SWING");
+    room = 23;
+    telemetry();
+    send();
+    ASSERT_EQ(writes.size(), 1U);
+    EXPECT_EQ(writes.front()[6], 0x10);
+    EXPECT_EQ(mode, 8);
+    room = 25;
+    telemetry();
+    send();
+    EXPECT_EQ(writes.size(), 1U);
+    settings();  // A fresh decision can now go out.
+    send();
+    polls(10);
+    ASSERT_EQ(writes.size(), 2U);
+    EXPECT_EQ(writes.back()[6], 6);
+    EXPECT_EQ(mode, 3);
+}
+
+TEST_F(BandProfile, NewDirectionVetoesCoolAndWaitsForSettingsBeforeMovingTheAutoEdge) {
+    establish();
+    queue_cool();
+    telemetry(1);  // Room is still hot, but hardware AUTO is already cooling.
+    send();
+    EXPECT_TRUE(writes.empty());
+    settings();
+    send();
+    ASSERT_EQ(writes.size(), 1U);
+    EXPECT_EQ(writes.front()[6], 6);
+    EXPECT_EQ(mode, 8);
+    EXPECT_EQ(target, 23);
 }
 
 TEST_F(BandProfile, OffSubmodeAfterValidationCancelsBeforeTransmit) {

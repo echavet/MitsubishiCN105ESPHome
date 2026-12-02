@@ -89,13 +89,14 @@ class HeatPumpProfile final : public Cn105ProtocolProfile {
     bool direction_received_ = false;
     heatpumpSettings last_report_;  // raw ownership evidence survives the driver's reconnect cache reset
     bool waiting_for_settings_ = false;
-    bool heat_cool_queued_ = false;  // wantedSettings holds a mode and setpoint band control queued on its own
+    std::optional<cn105_protocol::HeatCoolCommand> heat_cool_queued_;  // unsent automatic decision
     bool heat_cool_request_queued_ = false;  // ... or one a HEAT_COOL request from Home Assistant queued
     bool setting_written_ = false;            // a packet with power, mode or setpoint has been written
     uint32_t setting_written_ms_ = 0;
     bool managesHeatCool() const;
     void requestHeatCool(bool switch_on);
     bool queueHeatCoolCommand(bool user_command, bool direction_reply, bool switch_on = false);
+    std::optional<cn105_protocol::HeatCoolCommand> heatCoolDecision(bool user_command, bool direction_reply, bool pending);
     void orderHeatCoolBand();
     void releaseHeatCool(const heatpumpSettings& settings);
 };

@@ -196,8 +196,8 @@ class HeatCoolController {
     /// @param direction_reply  the latest telemetry included a direction reply
     /// @param quantize         the setpoint the head reports back for a requested one
     template <typename Quantize>
-    std::optional<HeatCoolCommand> update(float room, float low, float high, bool pending, bool user_command,
-                                          bool direction_reply, uint32_t now, uint32_t poll_ms, Quantize quantize) {
+    std::optional<HeatCoolCommand> next_command(float room, float low, float high, bool pending, bool user_command,
+                                                bool direction_reply, uint32_t now, uint32_t poll_ms, Quantize quantize) {
         expire_direction(now, poll_ms);
         if (!std::isfinite(low) || !std::isfinite(high) || low > high) return std::nullopt;
         if (!user_command) {
@@ -216,6 +216,10 @@ class HeatCoolController {
         if (next == HeatCoolDrive::COOL) setpoint = high;
         const float target = quantize(setpoint);
         if (!user_command && !changed && last_target_ == target) return std::nullopt;
+        return HeatCoolCommand{next, setpoint};
+    }
+
+    void requested(HeatCoolDrive next, float target, bool user_command, uint32_t now) {
         // A written request this one overtakes can still show up in a reply.
         if (awaiting_ && written_) {
             prior_mode_ = heat_cool_mode_name(drive_);
@@ -223,7 +227,7 @@ class HeatCoolController {
         } else if (!awaiting_) {
             prior_mode_ = nullptr;
         }
-        if (changed) {
+        if (next != drive_) {
             drive_ = next;
             switched_ms_ = now;
         }
@@ -231,7 +235,14 @@ class HeatCoolController {
         awaiting_ = true;
         written_ = false;
         user_request_ = user_command;
-        return HeatCoolCommand{next, setpoint};
+    }
+
+    template <typename Quantize>
+    std::optional<HeatCoolCommand> update(float room, float low, float high, bool pending, bool user_command,
+                                          bool direction_reply, uint32_t now, uint32_t poll_ms, Quantize quantize) {
+        auto command = next_command(room, low, high, pending, user_command, direction_reply, now, poll_ms, quantize);
+        if (command) requested(command->drive, quantize(command->setpoint), user_command, now);
+        return command;
     }
 
     std::optional<HeatCoolCommand> update(float room, float low, float high, bool pending, bool user_command,

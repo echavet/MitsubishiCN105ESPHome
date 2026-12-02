@@ -592,6 +592,10 @@ void HeatPumpProfile::encode_control(uint8_t* packet) {
 
 void HeatPumpProfile::apply_wanted_settings() {
 
+    // Start the dwell and readback clocks for an automatic drive only at TX.
+    if (heat_cool_queued_) {
+        heat_cool_.requested(heat_cool_queued_->drive, heat_cool_queued_->setpoint, false, CUSTOM_MILLIS);
+    }
     if (hp_.auto_band_control_) {
         if (hp_.wantedSettings.fan) sent_fan_ = {hp_.wantedSettings.fan, CUSTOM_MILLIS};
         if (hp_.wantedSettings.vane) sent_vane_ = {hp_.wantedSettings.vane, CUSTOM_MILLIS};
@@ -637,7 +641,7 @@ void HeatPumpProfile::apply_wanted_settings() {
         setting_written_ = true;
         setting_written_ms_ = CUSTOM_MILLIS;
     }
-    heat_cool_queued_ = false;
+    heat_cool_queued_.reset();
     heat_cool_request_queued_ = false;
 }
 
@@ -649,7 +653,7 @@ void HeatPumpProfile::control_mode() {
     if (heat_cool_queued_ || (heat_cool_request_queued_ && hp_.mode != climate::CLIMATE_MODE_HEAT_COOL)) {
         HeatPumpProtocol::cancel_heat_cool(hp_.wantedSettings);
     }
-    heat_cool_queued_ = false;
+    heat_cool_queued_.reset();
     if (hp_.mode != climate::CLIMATE_MODE_HEAT_COOL) {
         heat_cool_request_queued_ = false;
         heat_cool_ = {};
@@ -1086,23 +1090,33 @@ void HeatPumpProfile::requestHeatCool(bool switch_on) {
     this->queueHeatCoolCommand(true, false, switch_on);
 }
 
-bool HeatPumpProfile::queueHeatCoolCommand(bool user_command, bool direction_reply, bool switch_on) {
+std::optional<cn105_protocol::HeatCoolCommand> HeatPumpProfile::heatCoolDecision(bool user_command, bool direction_reply,
+                                                                                bool pending) {
     const bool encoding_b = this->use_temperature_encoding_b_;
     const bool special_table = hp_.use_msz_a24na_setpoint_table_;
     // The room reading as the head reports it. The displayed one is rounded to the
     // Fahrenheit table, which would move the switching points.
-    const auto command = heat_cool_.update(hp_.currentStatus.roomTemperature, hp_.getTargetTemperatureLow(),
-        hp_.getTargetTemperatureHigh(), hp_.wantedSettings.hasChanged || hp_.wantedSettings.hasBeenSent,
-        user_command, direction_reply, CUSTOM_MILLIS, hp_.get_update_interval(),
-        [encoding_b, special_table](float setpoint) {
-            return HeatPumpProtocol::readback_temperature(setpoint, encoding_b, special_table);
-        });
+    const auto quantize = [encoding_b, special_table](float setpoint) {
+        return HeatPumpProtocol::readback_temperature(setpoint, encoding_b, special_table);
+    };
+    return heat_cool_.next_command(hp_.currentStatus.roomTemperature, hp_.getTargetTemperatureLow(),
+        hp_.getTargetTemperatureHigh(), pending, user_command, direction_reply, CUSTOM_MILLIS, hp_.get_update_interval(), quantize);
+}
+
+bool HeatPumpProfile::queueHeatCoolCommand(bool user_command, bool direction_reply, bool switch_on) {
+    const auto command = this->heatCoolDecision(user_command, direction_reply,
+                                                hp_.wantedSettings.hasChanged || hp_.wantedSettings.hasBeenSent);
     if (!command) return false;
+    if (user_command) {
+        const float target = HeatPumpProtocol::readback_temperature(command->setpoint, use_temperature_encoding_b_,
+                                                                    hp_.use_msz_a24na_setpoint_table_);
+        heat_cool_.requested(command->drive, target, true, CUSTOM_MILLIS);
+    }
     ESP_LOGD("control", "HEAT_COOL requests %s at %.1f C", cn105_protocol::heat_cool_mode_name(command->drive),
         command->setpoint);
-    HeatPumpProtocol::queue_heat_cool(hp_.wantedSettings, *command, encoding_b, special_table, CUSTOM_MILLIS,
-                                      switch_on);
-    heat_cool_queued_ = !user_command;
+    HeatPumpProtocol::queue_heat_cool(hp_.wantedSettings, *command, use_temperature_encoding_b_,
+                                      hp_.use_msz_a24na_setpoint_table_, CUSTOM_MILLIS, switch_on);
+    heat_cool_queued_ = user_command ? std::nullopt : command;
     heat_cool_request_queued_ = user_command;
     return true;
 }
@@ -1134,7 +1148,7 @@ void HeatPumpProfile::releaseHeatCool(const heatpumpSettings& settings) {
     HeatPumpProtocol::clear_empty_control(hp_.wantedSettings);
     hp_.wantedSettings.last_user_temperature_ms = 0;
     hp_.wantedSettings.last_user_vane_ms = 0;
-    heat_cool_queued_ = false;
+    heat_cool_queued_.reset();
     heat_cool_request_queued_ = false;
     hp_.mode = HeatPumpProtocol::released_mode(settings.power, settings.mode);
     heat_cool_ = {};
@@ -1145,8 +1159,11 @@ void HeatPumpProfile::releaseHeatCool(const heatpumpSettings& settings) {
 
 void HeatPumpProfile::reset() {
     // A command queued for the session that ended was decided on what that session reported.
-    if (heat_cool_queued_) HeatPumpProtocol::cancel_heat_cool(hp_.wantedSettings);
-    heat_cool_queued_ = false;
+    if (heat_cool_queued_) {
+        HeatPumpProtocol::cancel_heat_cool(hp_.wantedSettings);
+        heat_cool_queued_.reset();
+        heat_cool_ = {};
+    }
     telemetry_received_ = direction_received_ = false;
     waiting_for_settings_ = hp_.auto_band_control_;
     heat_cool_.reconnected(CUSTOM_MILLIS);
@@ -1161,6 +1178,15 @@ void HeatPumpProfile::reevaluate_heat_cool(bool direction_reply) {
     if (!this->managesHeatCool()) return;
     telemetry_received_ = true;
     direction_received_ |= direction_reply;
+    if (heat_cool_queued_) {
+        // New telemetry may veto a validated SET. A replacement still needs a later 0x02.
+        const auto next = this->heatCoolDecision(false, true, false);
+        if (!next || next->drive != heat_cool_queued_->drive || next->setpoint != heat_cool_queued_->setpoint) {
+            HeatPumpProtocol::cancel_heat_cool(hp_.wantedSettings);
+            hp_.wantedSettings.last_user_temperature_ms = 0;
+            heat_cool_queued_.reset();
+        }
+    }
 }
 
 void HeatPumpProfile::handleDualSetpointBoth(float low, float high) {
