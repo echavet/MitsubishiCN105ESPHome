@@ -27,7 +27,7 @@ protected:
         profile_test_ms = 100000;
         test_preferences.records.clear();
     }
-    void settings() {
+    void settings(bool whole = false) {
         std::fill_n(hp.data, sizeof(hp.data), 0);
         hp.data[0] = 2;
         hp.data[3] = on;
@@ -35,7 +35,8 @@ protected:
         hp.data[6] = fan;
         hp.data[7] = vane;
         hp.data[10] = wide;
-        hp.data[11] = static_cast<uint8_t>(128 + 2 * target);
+        hp.data[5] = static_cast<uint8_t>(31 - static_cast<int>(target));
+        hp.data[11] = whole ? 0 : static_cast<uint8_t>(128 + 2 * target);
         hp.profile.decode_settings();
     }
     void telemetry() {
@@ -123,6 +124,28 @@ TEST_F(BandProfile, UnchangedPreWritePairCannotAuthorizeARetry) {
     EXPECT_EQ(writes.size(), 1U);
     EXPECT_EQ(mode, 8);
     EXPECT_EQ(target, 21);
+}
+
+TEST_F(BandProfile, CoarseEchoWaitsForHalfDegreesAndAnUnexplainedWholeDegreeReleases) {
+    establish();
+    hp.high = 23.5f;
+    hp.profile.control_temperature();
+    hp.wantedSettings.hasChanged = true;
+    send();
+    polls(3);
+    writes.clear();
+    queue_cool();
+    send();
+    ASSERT_EQ(target, 23.5f);
+    settings(true);  // COOL/23 is consistent with the half-degree write.
+    EXPECT_EQ(hp.mode, CLIMATE_MODE_HEAT_COOL);
+    settings();      // COOL/23.5 confirms it.
+    target = 25;
+    settings(true);
+    EXPECT_EQ(hp.mode, CLIMATE_MODE_COOL);
+    polls(20);
+    EXPECT_EQ(writes.size(), 1U);
+    EXPECT_EQ(target, 25);
 }
 
 TEST_F(BandProfile, LateOffAfterAnIgnoredHAWriteReconcilesAndStaysOff) {

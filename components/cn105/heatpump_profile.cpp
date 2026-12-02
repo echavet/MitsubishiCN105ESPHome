@@ -75,6 +75,7 @@ void HeatPumpProfile::decode_settings() {
 
     receivedSettings.temperature = this->decodeSettingsTemperature(hp_.data);
     const bool carries_temperature = HeatPumpProtocol::carries_temperature(hp_.data, hp_.use_msz_a24na_setpoint_table_);
+    const bool coarse = this->use_temperature_encoding_b_latched_ && hp_.data[11] == 0;
 
     ESP_LOGD("Decoder", "[Temp °C: %f]", receivedSettings.temperature);
 
@@ -177,25 +178,26 @@ void HeatPumpProfile::decode_settings() {
 
     // --- AIRFLOW CONTROL END
 
-    // Only a reply whose power and mode bytes were read can tell who set the head.
-    bool airflow_changed = false;
-    if (hp_.auto_band_control_) {
-        airflow_changed = changed_air_setting(expected_fan_, fan_opt.value_or(nullptr));
+    const bool valid_settings = power_opt && mode_opt;
+    const bool managed = this->managesHeatCool();
+    bool released = false;
+    if (hp_.auto_band_control_ && valid_settings) {
+        bool airflow_changed = changed_air_setting(expected_fan_, fan_opt.value_or(nullptr));
         airflow_changed |= changed_air_setting(expected_vane_, vane_opt.value_or(nullptr));
         airflow_changed |= changed_air_setting(expected_wide_vane_, reported_wide_vane);
+        released = managed && (airflow_changed || heat_cool_.drive() == cn105_protocol::HeatCoolDrive::NONE ||
+            HeatPumpProtocol::heat_cool_released(heat_cool_, receivedSettings, carries_temperature, CUSTOM_MILLIS,
+                                                 hp_.get_update_interval(), coarse));
     }
-    const bool switched_off = power_opt && power_byte == POWER[0] && last_report_on_;
-    const bool released = this->managesHeatCool() && (switched_off || (power_opt && mode_opt &&
-        (heat_cool_.drive() == cn105_protocol::HeatCoolDrive::NONE || airflow_changed ||
-         HeatPumpProtocol::heat_cool_released(heat_cool_, receivedSettings, carries_temperature,
-                                                                 CUSTOM_MILLIS, hp_.get_update_interval()))));
+    // A valid OFF transition is authoritative even when the mode byte is unknown.
+    if (managed && power_opt && power_byte == POWER[0] && last_report_on_) released = true;
     if (power_opt) last_report_on_ = power_byte == POWER[1];
     if (released) this->releaseHeatCool(receivedSettings);
     hp_.heatpumpUpdate(receivedSettings);
     // Room and direction are polled after settings. Validate that decision against
     // the following complete, running 0x02 before making a SET eligible for loop().
-    const bool queued = telemetry_received_ && this->managesHeatCool() && power_opt && power_byte == POWER[1] &&
-        mode_opt && carries_temperature && this->queueHeatCoolCommand(false, direction_received_);
+    const bool queued = telemetry_received_ && this->managesHeatCool() && valid_settings && power_byte == POWER[1] &&
+        carries_temperature && !coarse && this->queueHeatCoolCommand(false, direction_received_);
     telemetry_received_ = direction_received_ = false;
     if (queued) {
         hp_.wantedSettings.hasChanged = true;
@@ -426,7 +428,6 @@ void HeatPumpProfile::reconcile_power_mode(heatpumpSettings& settings, bool upda
         // The remote switched the head off, or to DRY or FAN. Otherwise restore_setpoints
         // would bring HEAT_COOL back after a reboot.
         this->save_setpoints();
-
     }
 }
 
@@ -567,7 +568,8 @@ bool HeatPumpProfile::shouldIgnoreIncomingVane(const heatpumpSettings& settings)
 }
 
 void HeatPumpProfile::encode_control(uint8_t* packet) {
-    const char* vane = hp_.auto_band_control_ ? hp_.wantedSettings.vane : HeatPumpProtocol::vane_for_packet(hp_.wantedSettings);
+    const char* vane = hp_.auto_band_control_ ? hp_.wantedSettings.vane
+                                              : HeatPumpProtocol::vane_for_packet(hp_.wantedSettings);
     HeatPumpProtocol::encode_control(packet, hp_.wantedSettings, hp_.currentSettings, this->use_temperature_encoding_b_,
         hp_.use_msz_a24na_setpoint_table_, this->wide_vane_adjust_,
         hp_.vane_type_ == CN105Climate::VaneType::SPLIT_HORIZONTAL, vane);
@@ -1104,7 +1106,9 @@ void HeatPumpProfile::releaseHeatCool(const heatpumpSettings& settings) {
     if (heat_cool_queued_ || heat_cool_request_queued_) {
         // Only the explicit HEAT_COOL selection owns the queued ON. Preserve any
         // independent fan, vane or power-off request sharing this transmit slot.
-        if (heat_cool_request_queued_ && hp_.wantedSettings.power && strcmp(hp_.wantedSettings.power, "ON") == 0) hp_.wantedSettings.power = nullptr;
+        if (heat_cool_request_queued_ && hp_.wantedSettings.power && strcmp(hp_.wantedSettings.power, "ON") == 0) {
+            hp_.wantedSettings.power = nullptr;
+        }
         HeatPumpProtocol::cancel_heat_cool(hp_.wantedSettings);
     }
     hp_.wantedSettings.last_user_temperature_ms = 0;

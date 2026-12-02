@@ -97,14 +97,16 @@ class HeatCoolController {
 
     /// A settings reply from a running head.
     /// @param target  the setpoint in the reply, NaN when the reply carries none of its own
-    HeatCoolReadback settings_report(const char *mode, float target, uint32_t now, uint32_t poll_ms) {
+    /// @param coarse  only whole degrees in this reply from a known half-degree head
+    HeatCoolReadback settings_report(const char *mode, float target, uint32_t now, uint32_t poll_ms,
+                                     bool coarse = false) {
         if (drive_ == HeatCoolDrive::NONE || mode == nullptr) return HeatCoolReadback::OURS;
         const bool valid = std::isfinite(target);
         const auto shows = [&](const char *known_mode, float known_target) {
             return known_mode != nullptr && std::strcmp(mode, known_mode) == 0 &&
-                   (!valid || !std::isfinite(known_target) || target == known_target);
+                   (!valid || !std::isfinite(known_target) || target == (coarse ? std::trunc(known_target) : known_target));
         };
-        if (awaiting_ && written_ && valid && shows(heat_cool_mode_name(drive_), last_target_)) {
+        if (awaiting_ && written_ && valid && !coarse && shows(heat_cool_mode_name(drive_), last_target_)) {
             seen_mode_ = heat_cool_mode_name(drive_);
             seen_target_ = target;
             awaiting_ = written_ = false;
@@ -122,7 +124,7 @@ class HeatCoolController {
         } else {
             const bool possible_late_reply = awaiting_ && written_ &&
                 (seen_mode_ == nullptr || shows(prior_mode_, prior_target_) ||
-                 (!valid && shows(heat_cool_mode_name(drive_), last_target_)));
+                 ((!valid || coarse) && shows(heat_cool_mode_name(drive_), last_target_)));
             if (!possible_late_reply) return HeatCoolReadback::FOREIGN;
         }
         if (awaiting_ && written_ && elapsed(now - sent_ms_, poll_ms)) return HeatCoolReadback::FOREIGN;
@@ -168,7 +170,7 @@ class HeatCoolController {
     /// command has no authority in the new session. Keep an unsent HA request.
     void reconnected(uint32_t now) {
         if (awaiting_ && user_request_ && !written_) return;
-        const char* confirmed_mode = !awaiting_ ? seen_mode_ : nullptr;
+        const char* confirmed_mode = !awaiting_ && drive_ != HeatCoolDrive::NONE ? seen_mode_ : nullptr;
         const float confirmed_target = seen_target_;
         *this = {};
         if (std::isfinite(confirmed_target)) adopt(confirmed_mode, confirmed_target, now);
