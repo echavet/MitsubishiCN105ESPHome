@@ -552,6 +552,23 @@ TEST_F(BandProfile, ReconnectHoldsHAOnUntilSettingsAndKeepsTheExplicitFan) {
     EXPECT_EQ(hp.mode, CLIMATE_MODE_OFF);
 }
 
+TEST_F(BandProfile, ReconnectDropsAnOfflineSwitchOnAfterIRChangesTheTargetOfAnOffHead) {
+    establish();
+    on = false;  // switched off with the remote
+    polls(5);
+    ASSERT_EQ(hp.mode, CLIMATE_MODE_OFF);
+    ASSERT_TRUE(writes.empty());
+    select_band();  // Queued while the transport was disconnected.
+    target = 20;    // The remote changed only the target of the switched-off head.
+    hp.currentSettings.resetSettings();
+    hp.profile.reset();
+    polls(10);
+    EXPECT_TRUE(writes.empty());
+    EXPECT_FALSE(on);
+    EXPECT_EQ(target, 20);
+    EXPECT_EQ(hp.mode, CLIMATE_MODE_OFF);
+}
+
 TEST_F(BandProfile, ReconnectRejectsAnOfflineBandEditAfterIRChangesTheTarget) {
     establish();
     hp.low = 19;
