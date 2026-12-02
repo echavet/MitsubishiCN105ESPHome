@@ -364,24 +364,28 @@ AUTO following a 10-minute minimum dwell. Editing the band can release the dwell
 
 Band control uses a fresh settings reply to check that the head is still on and its
 settings still agree with the previous observation before queuing an automatic mode
-and setpoint. Only selecting `heat_cool` in Home Assistant requests power-on. With
+and setpoint. New room or direction readings can cancel that choice before transmission.
+Only selecting `heat_cool` in Home Assistant requests power-on. With
 `auto_band_control` enabled, a SET includes a vane position only when explicitly
 requested. A reported remote change to power, mode, setpoint, fan or vane releases
 band control. Home Assistant then shows the head's native mode. Select `heat_cool` to
 resume. Include `HEAT_COOL` in `supports.mode` if you supply your own mode list.
 Reselecting the band also puts crossed edges back in order.
 
-Each band command is sent once. A settings reply with the requested mode and encoded
-setpoint confirms it. A combination such as the old mode and the new setpoint can come
+Each band command is sent once. A settings reply with the requested mode byte and encoded
+setpoint confirms it. For example, an i-See COOL report differs from a plain COOL request.
+A combination such as the old mode and the new setpoint can come
 from the remote and releases control immediately. An older complete state can be a
-delayed reply. The component waits for readback for at least 10 seconds and three poll
-intervals. If a settings reply still cannot confirm the command then, the component
-follows the head. This also accommodates heads that clamp a requested temperature.
-A SET acknowledgment alone supplies no settings. A remote action after the last
+delayed reply. If confirmation is missing after the longer of 10 seconds and three poll
+intervals, the component logs the handoff and shows the last reported native mode. This
+deadline also applies if settings stop arriving or a known half-degree head keeps reporting
+only whole degrees. A SET acknowledgment carries no settings. A remote action after the last
 settings report can still coincide with a SET already on its way to the head.
 
 After a reconnect, a running band can resume when the first settings agree with the
 last confirmed state in memory. An outstanding automatic command is discarded.
+A queued HA band edit or switch-on waits for the first valid settings reply. A change
+to the previously reported power, mode or target cancels the managed part of that request.
 After a reboot, `restore_setpoints` reloads the band edges. The saved record has no
 confirmed hardware state, so the component follows the remote until `heat_cool` is
 selected again. Native HEAT, COOL and DRY reports update their respective displayed
