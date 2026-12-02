@@ -211,6 +211,21 @@ TEST_F(BandProfile, IRVaneInGraceReleasesAndKeepsItsPosition) {
     EXPECT_EQ(hp.mode, CLIMATE_MODE_AUTO);
 }
 
+TEST_F(BandProfile, IRVaneSupersedesAPendingVaneButPreservesTheRequestedFan) {
+    establish();
+    hp.profile.set_vane_setting("SWING");
+    hp.fan_mode = CLIMATE_FAN_QUIET;
+    hp.profile.control_fan();
+    hp.wantedSettings.hasChanged = true;
+    vane = 4;
+    settings();
+    polls(10);
+    EXPECT_EQ(hp.mode, CLIMATE_MODE_AUTO);
+    EXPECT_EQ(vane, 4);
+    ASSERT_EQ(writes.size(), 1U);
+    EXPECT_EQ(writes.front()[6], 0x08);
+}
+
 TEST_F(BandProfile, BandEditCarriesOnlyRequestedFields) {
     establish();
     hp.profile.set_vane_setting("SWING");
@@ -253,6 +268,21 @@ TEST_F(BandProfile, ReconnectKeepsTheRemoteTarget) {
     EXPECT_EQ(hp.mode, CLIMATE_MODE_HEAT);
 }
 
+TEST_F(BandProfile, MatchingReconnectCanResumeOnNewTelemetry) {
+    establish();
+    hp.currentSettings.resetSettings();
+    hp.profile.reset();
+    polls(5);
+    EXPECT_TRUE(writes.empty());
+    EXPECT_EQ(hp.mode, CLIMATE_MODE_HEAT_COOL);
+    room = 25;
+    polls(5);
+    ASSERT_EQ(writes.size(), 1U);
+    EXPECT_EQ(writes.front()[6], 0x06);
+    EXPECT_EQ(mode, 3);
+    EXPECT_EQ(target, 23);
+}
+
 TEST_F(BandProfile, RestoredBandCannotTakeOverRemoteHeat) {
     hp.restore_setpoints_ = true;
     auto record = HeatPumpProtocol::saved_setpoint_state(CLIMATE_MODE_HEAT_COOL, 21, 23);
@@ -278,6 +308,20 @@ TEST_F(BandProfile, RemoteOffBetweenSettingsAndTelemetryNeedsNoSubmodeHint) {
     EXPECT_TRUE(writes.empty());
     EXPECT_EQ(hp.mode, CLIMATE_MODE_OFF);
     EXPECT_FALSE(on);
+}
+
+TEST_F(BandProfile, OffSubmodeAfterValidationCancelsBeforeTransmit) {
+    establish();
+    queue_cool();
+    on = false;
+    std::fill_n(hp.data, sizeof(hp.data), 0);
+    hp.data[0] = 9;
+    hp.data[3] = 0x10;
+    hp.profile.decode_submode();
+    send();
+    polls(10);
+    EXPECT_TRUE(writes.empty());
+    EXPECT_EQ(hp.mode, CLIMATE_MODE_OFF);
 }
 
 TEST_F(BandProfile, InfiniteBandEditLeavesTheQueueAndSlidersAlone) {

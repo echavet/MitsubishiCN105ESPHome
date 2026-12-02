@@ -18,12 +18,13 @@ void log_unknown_status_byte_once(const char* field, uint8_t byte_value) {
     }
 }
 
-// Each valid reply, or an explicit HA write, supplies the next expected position.
-// Compare the wire value before the UI's optimistic grace filters run.
-bool changed_air_setting(const char*& expected, const char* reported) {
+// Compare raw readback before the UI grace filters. A remote change to a channel
+// also supersedes an older, still queued HA choice for that same channel.
+bool changed_air_setting(const char*& expected, const char* reported, const char*& queued, bool managed) {
     if (reported == nullptr) return false;
     const bool changed = expected != nullptr && strcmp(expected, reported) != 0;
     expected = reported;
+    if (managed && changed) queued = nullptr;
     return changed;
 }
 
@@ -182,9 +183,9 @@ void HeatPumpProfile::decode_settings() {
     const bool managed = this->managesHeatCool();
     bool released = false;
     if (hp_.auto_band_control_ && valid_settings) {
-        bool airflow_changed = changed_air_setting(expected_fan_, fan_opt.value_or(nullptr));
-        airflow_changed |= changed_air_setting(expected_vane_, vane_opt.value_or(nullptr));
-        airflow_changed |= changed_air_setting(expected_wide_vane_, reported_wide_vane);
+        bool airflow_changed = changed_air_setting(expected_fan_, fan_opt.value_or(nullptr), hp_.wantedSettings.fan, managed);
+        airflow_changed |= changed_air_setting(expected_vane_, vane_opt.value_or(nullptr), hp_.wantedSettings.vane, managed);
+        airflow_changed |= changed_air_setting(expected_wide_vane_, reported_wide_vane, hp_.wantedSettings.wideVane, managed);
         released = managed && (airflow_changed || heat_cool_.drive() == cn105_protocol::HeatCoolDrive::NONE ||
             HeatPumpProtocol::heat_cool_released(heat_cool_, receivedSettings, carries_temperature, CUSTOM_MILLIS,
                                                  hp_.get_update_interval(), coarse));
@@ -1105,8 +1106,7 @@ void HeatPumpProfile::orderHeatCoolBand() {
 }
 
 void HeatPumpProfile::releaseHeatCool(const heatpumpSettings& settings) {
-    // The remote or another controller chose this power, mode or setpoint. Follow it the
-    // way DRY, FAN and OFF are followed, until Home Assistant selects HEAT_COOL again.
+    // Follow the head until Home Assistant selects HEAT_COOL again.
     ESP_LOGI("control", "HEAT_COOL band control stops: the unit reports %s, %s at %.1f C, which was not requested",
         settings.power, settings.mode, settings.temperature);
     if (heat_cool_queued_ || heat_cool_request_queued_) {
@@ -1117,6 +1117,7 @@ void HeatPumpProfile::releaseHeatCool(const heatpumpSettings& settings) {
         }
         HeatPumpProtocol::cancel_heat_cool(hp_.wantedSettings);
     }
+    HeatPumpProtocol::clear_empty_control(hp_.wantedSettings);
     hp_.wantedSettings.last_user_temperature_ms = 0;
     hp_.wantedSettings.last_user_vane_ms = 0;
     heat_cool_queued_ = false;

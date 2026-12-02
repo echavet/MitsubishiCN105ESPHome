@@ -39,12 +39,15 @@ struct HeatPumpProtocol {
         wanted.last_user_temperature = wanted.temperature;
         wanted.last_user_temperature_ms = now;
     }
-    // Drops the mode and setpoint band control queued on its own. Anything else that is queued stays.
+    static void clear_empty_control(wantedHeatpumpSettings& wanted) {
+        if (wanted.power == nullptr && wanted.mode == nullptr && wanted.temperature == -1.0f &&
+            wanted.fan == nullptr && wanted.vane == nullptr && wanted.wideVane == nullptr) wanted.hasChanged = false;
+    }
+    // Drop only the fields supplied by band control.
     static void cancel_heat_cool(wantedHeatpumpSettings& wanted) {
         wanted.mode = nullptr;
         wanted.temperature = -1.0f;
-        if (wanted.power == nullptr && wanted.fan == nullptr && wanted.vane == nullptr && wanted.wideVane == nullptr)
-            wanted.hasChanged = false;
+        clear_empty_control(wanted);
     }
     // The setpoint a settings reply carries after `setting` was requested.
     static float readback_temperature(float setting, bool encoding_b, bool special_table) {
