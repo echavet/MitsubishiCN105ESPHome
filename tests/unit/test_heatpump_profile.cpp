@@ -242,6 +242,45 @@ TEST_F(BandProfile, BandEditCarriesOnlyRequestedFields) {
     EXPECT_EQ(vane, 4);
 }
 
+TEST_F(BandProfile, DelayedFanReportPreservesANewerHARequest) {
+    establish();
+    hp.fan_mode = CLIMATE_FAN_LOW;
+    hp.profile.control_fan();
+    hp.wantedSettings.hasChanged = true;
+    send(false);
+    hp.fan_mode = CLIMATE_FAN_HIGH;
+    hp.profile.control_fan();
+    hp.wantedSettings.hasChanged = true;
+    settings();  // Still the original AUTO, then the delayed LOW echo.
+    fan = 2;
+    settings();
+    send();
+    polls(10);
+    EXPECT_EQ(hp.mode, CLIMATE_MODE_HEAT_COOL);
+    ASSERT_EQ(writes.size(), 2U);
+    EXPECT_EQ(writes.back()[6], 8);
+    EXPECT_EQ(fan, 6);
+}
+
+TEST_F(BandProfile, DelayedVaneReportPreservesANewerHARequest) {
+    vane = 7;
+    establish();
+    hp.profile.set_vane_setting("AUTO");
+    hp.wantedSettings.hasChanged = true;
+    send(false);
+    hp.profile.set_vane_setting("SWING");
+    hp.wantedSettings.hasChanged = true;
+    settings();  // Repeats SWING from before the first write.
+    vane = 0;
+    settings();
+    send();
+    polls(10);
+    EXPECT_EQ(hp.mode, CLIMATE_MODE_HEAT_COOL);
+    ASSERT_EQ(writes.size(), 2U);
+    EXPECT_EQ(writes.back()[6], 0x10);
+    EXPECT_EQ(vane, 7);
+}
+
 TEST_F(BandProfile, FanOrHorizontalVaneTakeoverReleases) {
     for (bool change_fan : {true, false}) {
         wide = 3;

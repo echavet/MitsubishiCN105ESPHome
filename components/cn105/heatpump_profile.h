@@ -79,9 +79,12 @@ class HeatPumpProfile final : public Cn105ProtocolProfile {
     bool setActionFromAutoDirection();
 
     cn105_protocol::HeatCoolController heat_cool_;
-    const char* expected_fan_ = nullptr;
-    const char* expected_vane_ = nullptr;
-    const char* expected_wide_vane_ = nullptr;
+    struct AirflowWrite {
+        const char* value = nullptr;
+        uint32_t sent_ms = 0;
+        bool observe(const char*& previous, const char* reported, const char*& queued, bool managed, uint32_t poll_ms);
+    };
+    AirflowWrite sent_fan_, sent_vane_, sent_wide_vane_;
     bool telemetry_received_ = false;  // room/status or submode since the last settings reply
     bool direction_received_ = false;
     heatpumpSettings last_report_;  // raw ownership evidence survives the driver's reconnect cache reset

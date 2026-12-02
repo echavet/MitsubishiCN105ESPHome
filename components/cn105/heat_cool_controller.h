@@ -127,13 +127,13 @@ class HeatCoolController {
                  ((!valid || coarse) && shows(heat_cool_mode_name(drive_), last_target_)));
             if (!possible_late_reply) return HeatCoolReadback::FOREIGN;
         }
-        if (awaiting_ && written_ && elapsed(now - sent_ms_, poll_ms)) return HeatCoolReadback::FOREIGN;
+        if (awaiting_ && written_ && readback_expired(now - sent_ms_, poll_ms)) return HeatCoolReadback::FOREIGN;
         return HeatCoolReadback::OURS;
     }
 
     /// An explicit switch-on may still see the OFF from before its write.
     bool off_report(uint32_t now, uint32_t poll_ms) const {
-        return awaiting_ && written_ && elapsed(now - sent_ms_, poll_ms);
+        return awaiting_ && written_ && readback_expired(now - sent_ms_, poll_ms);
     }
 
     /// The mode and setpoint the head last reported, before Home Assistant takes band
@@ -142,7 +142,7 @@ class HeatCoolController {
     /// @param command_age   time since a power, mode or setpoint command was last written
     ///                      to the head. A recent write may not show in the cache yet.
     void observed(const char *mode, float target, uint32_t command_age, uint32_t poll_ms) {
-        if (drive_ != HeatCoolDrive::NONE || !elapsed(command_age, poll_ms)) return;
+        if (drive_ != HeatCoolDrive::NONE || !readback_expired(command_age, poll_ms)) return;
         seen_mode_ = mode;
         seen_target_ = target;
     }
@@ -240,14 +240,14 @@ class HeatCoolController {
                       [](float setpoint) { return setpoint; });
     }
 
+    // Allow at least ten seconds and three poll intervals, without overflowing poll_ms * 3.
+    static bool readback_expired(uint32_t age, uint32_t poll_ms) { return age >= READBACK_MS && age / 3 >= poll_ms; }
+
  private:
     static constexpr float SWITCH_MARGIN = 0.5f;
     static constexpr uint32_t MIN_DWELL_MS = 10 * 60 * 1000;
     static constexpr uint32_t READBACK_MS = 10 * 1000;
     static constexpr uint32_t DIRECTION_TIMEOUT_MS = 60 * 1000;
-    // Time for a reply to show a written request: three poll intervals, ten seconds
-    // on a typical installation. Earlier replies can predate the request.
-    static bool elapsed(uint32_t age, uint32_t poll_ms) { return age >= READBACK_MS && age / 3 >= poll_ms; }
     void expire_direction(uint32_t now, uint32_t poll_ms) {
         // Allow three slow poll cycles, with a one-minute floor on typical installations.
         const uint32_t age = now - last_report_ms_;

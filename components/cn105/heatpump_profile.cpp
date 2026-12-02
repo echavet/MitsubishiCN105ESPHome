@@ -18,17 +18,19 @@ void log_unknown_status_byte_once(const char* field, uint8_t byte_value) {
     }
 }
 
-// Compare raw readback before the UI grace filters. A remote change to a channel
-// also supersedes an older, still queued HA choice for that same channel.
-bool changed_air_setting(const char*& expected, const char* reported, const char*& queued, bool managed) {
-    if (reported == nullptr) return false;
-    const bool changed = expected != nullptr && strcmp(expected, reported) != 0;
-    expected = reported;
-    if (managed && changed) queued = nullptr;
-    return changed;
-}
-
 }  // namespace
+
+bool HeatPumpProfile::AirflowWrite::observe(const char*& previous, const char* reported, const char*& queued,
+                                           bool managed, uint32_t poll_ms) {
+    if (reported == nullptr) return false;
+    const bool changed = previous && strcmp(previous, reported) != 0;
+    const bool echo = value && strcmp(value, reported) == 0 &&
+        !cn105_protocol::HeatCoolController::readback_expired(CUSTOM_MILLIS - sent_ms, poll_ms);
+    previous = reported;
+    if (changed || echo) value = nullptr;
+    if (managed && changed && !echo) queued = nullptr;
+    return changed && !echo;
+}
 
 const char* HeatPumpProfile::mode_setting(const char* setting) const {
     const int index = cn105_protocol::lookup_index(MODE_MAP, 5, setting);
@@ -183,9 +185,10 @@ void HeatPumpProfile::decode_settings() {
     const bool managed = this->managesHeatCool();
     bool released = false;
     if (hp_.auto_band_control_ && valid_settings) {
-        bool airflow_changed = changed_air_setting(expected_fan_, fan_opt.value_or(nullptr), hp_.wantedSettings.fan, managed);
-        airflow_changed |= changed_air_setting(expected_vane_, vane_opt.value_or(nullptr), hp_.wantedSettings.vane, managed);
-        airflow_changed |= changed_air_setting(expected_wide_vane_, reported_wide_vane, hp_.wantedSettings.wideVane, managed);
+        const auto poll_ms = hp_.get_update_interval();
+        bool airflow_changed = sent_fan_.observe(last_report_.fan, fan_opt.value_or(nullptr), hp_.wantedSettings.fan, managed, poll_ms);
+        airflow_changed |= sent_vane_.observe(last_report_.vane, vane_opt.value_or(nullptr), hp_.wantedSettings.vane, managed, poll_ms);
+        airflow_changed |= sent_wide_vane_.observe(last_report_.wideVane, reported_wide_vane, hp_.wantedSettings.wideVane, managed, poll_ms);
         // The handshake clears currentSettings. Only an unchanged, complete first
         // report can authorize an HA request left in the queue across that boundary.
         const bool reconnect_changed = waiting_for_settings_ && heat_cool_request_queued_ &&
@@ -590,9 +593,9 @@ void HeatPumpProfile::encode_control(uint8_t* packet) {
 void HeatPumpProfile::apply_wanted_settings() {
 
     if (hp_.auto_band_control_) {
-        if (hp_.wantedSettings.fan) expected_fan_ = hp_.wantedSettings.fan;
-        if (hp_.wantedSettings.vane) expected_vane_ = hp_.wantedSettings.vane;
-        if (hp_.wantedSettings.wideVane) expected_wide_vane_ = hp_.wantedSettings.wideVane;
+        if (hp_.wantedSettings.fan) sent_fan_ = {hp_.wantedSettings.fan, CUSTOM_MILLIS};
+        if (hp_.wantedSettings.vane) sent_vane_ = {hp_.wantedSettings.vane, CUSTOM_MILLIS};
+        if (hp_.wantedSettings.wideVane) sent_wide_vane_ = {hp_.wantedSettings.wideVane, CUSTOM_MILLIS};
     }
     if ((hp_.wantedSettings.mode != nullptr) || (hp_.wantedSettings.power != nullptr)) {
         this->reconcile_power_mode(hp_.wantedSettings, false);
