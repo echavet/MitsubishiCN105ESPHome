@@ -217,6 +217,9 @@ Home Assistant converts between that unit and the ESPHome climate's native unit.
 converts the source's target temperature increment to the configured unit. For example, a 0.5 °C
 increment becomes 0.9 °F on a Fahrenheit installation.
 
+CI tests the proxy on Core 2026.11.0. The temperature tests, adapted to the previous climate API,
+were also run by hand on Core 2024.12.0 and 2026.10.4.
+
 ### Maintenance & Stability
 This component is designed as a **"Thin Wrapper"**.
 *   It contains **no network code**. It does not talk to the device directly.

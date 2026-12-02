@@ -105,3 +105,18 @@ async def test_temperature_state_and_service(hass, system, source_unit, step, us
     source.async_write_ha_state()
     await hass.async_block_till_done()
     assert "target_temp_step" not in hass.states.get(proxy.entity_id).attributes
+
+
+@pytest.mark.parametrize(
+    "systems",
+    [(US_CUSTOMARY_SYSTEM, METRIC_SYSTEM), (METRIC_SYSTEM, US_CUSTOMARY_SYSTEM)],
+    ids=["F-to-C", "C-to-F"],
+)
+async def test_default_limits_follow_unit_system(hass, systems):
+    hass.states.async_set("climate.cn105", "unavailable")
+    proxy = MitsubishiHybridClimate(hass, "Proxy", "climate.cn105")
+    await hass.data[DATA_COMPONENT].async_add_entities([proxy])
+    for system in systems:
+        hass.config.units = system
+        limits = (7, 35) if system is METRIC_SYSTEM else (44.6, 95)
+        assert (proxy.min_temp, proxy.max_temp) == pytest.approx(limits)

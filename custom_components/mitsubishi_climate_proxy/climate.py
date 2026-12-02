@@ -19,11 +19,13 @@ try:
     from homeassistant.components.climate import HVACAction
 except ImportError:  # pragma: no cover
     from homeassistant.components.climate.const import HVACAction
+from homeassistant.components.climate.const import DEFAULT_MAX_TEMP, DEFAULT_MIN_TEMP
 from homeassistant.const import (
     CONF_NAME,
     CONF_SOURCE,
     STATE_UNAVAILABLE,
     STATE_UNKNOWN,
+    UnitOfTemperature,
 )
 import homeassistant.helpers.config_validation as cv
 from homeassistant.core import Event, HomeAssistant, callback
@@ -36,14 +38,17 @@ from homeassistant.helpers.typing import ConfigType, DiscoveryInfoType
 _HAS_NATIVE_TEMPERATURE = hasattr(ClimateEntity, "native_temperature_unit")
 if _HAS_NATIVE_TEMPERATURE:
     from homeassistant.components.climate.const import DATA_COMPONENT
-    from homeassistant.util.unit_conversion import TemperatureDeltaConverter
-
-    _convert_temperature_step = TemperatureDeltaConverter.convert
 else:
     from homeassistant.components.climate import DATA_COMPONENT
+
+try:
+    from homeassistant.util.unit_conversion import TemperatureDeltaConverter
+except ImportError:  # Core older than TemperatureDeltaConverter
     from homeassistant.util.unit_conversion import TemperatureConverter
 
     _convert_temperature_step = TemperatureConverter.convert_interval
+else:
+    _convert_temperature_step = TemperatureDeltaConverter.convert
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -1028,6 +1033,8 @@ class MitsubishiHybridClimate(ClimateEntity, RestoreEntity):
 
     # ════════════════════════════════════════════════════════════════
     # Temperature bounds
+    # The defaults are converted on each read. Core caches its own
+    # conversion, which goes stale when the unit system changes.
     # ════════════════════════════════════════════════════════════════
 
     @property
@@ -1035,11 +1042,11 @@ class MitsubishiHybridClimate(ClimateEntity, RestoreEntity):
         """Return the source limit, or HA's default in this proxy's unit."""
         if self._source_state and "min_temp" in self._source_state.attributes:
             return self._source_state.attributes["min_temp"]
-        return super().min_temp
+        return self.hass.config.units.temperature(DEFAULT_MIN_TEMP, UnitOfTemperature.CELSIUS)
 
     @property
     def max_temp(self) -> float:
         """Return the source limit, or HA's default in this proxy's unit."""
         if self._source_state and "max_temp" in self._source_state.attributes:
             return self._source_state.attributes["max_temp"]
-        return super().max_temp
+        return self.hass.config.units.temperature(DEFAULT_MAX_TEMP, UnitOfTemperature.CELSIUS)
