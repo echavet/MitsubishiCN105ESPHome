@@ -84,7 +84,6 @@ class HeatPumpProfile final : public Cn105ProtocolProfile {
     bool last_report_on_ = false;  // power from the last valid settings reply, including while HA waits
     bool heat_cool_queued_ = false;  // wantedSettings holds a mode and setpoint band control queued on its own
     bool heat_cool_request_queued_ = false;  // ... or one a HEAT_COOL request from Home Assistant queued
-    bool settings_carry_temperature_ = true;  // the settings reply being applied has a setpoint of its own
     bool setting_written_ = false;            // a packet with power, mode or setpoint has been written
     uint32_t setting_written_ms_ = 0;
     bool managesHeatCool() const;

@@ -75,7 +75,6 @@ void HeatPumpProfile::decode_settings() {
 
     receivedSettings.temperature = this->decodeSettingsTemperature(hp_.data);
     const bool carries_temperature = HeatPumpProtocol::carries_temperature(hp_.data, hp_.use_msz_a24na_setpoint_table_);
-    settings_carry_temperature_ = carries_temperature;
 
     ESP_LOGD("Decoder", "[Temp °C: %f]", receivedSettings.temperature);
 
@@ -187,7 +186,8 @@ void HeatPumpProfile::decode_settings() {
     }
     const bool switched_off = power_opt && power_byte == POWER[0] && last_report_on_;
     const bool released = this->managesHeatCool() && (switched_off || (power_opt && mode_opt &&
-        (airflow_changed || HeatPumpProtocol::heat_cool_released(heat_cool_, receivedSettings, carries_temperature,
+        (heat_cool_.drive() == cn105_protocol::HeatCoolDrive::NONE || airflow_changed ||
+         HeatPumpProtocol::heat_cool_released(heat_cool_, receivedSettings, carries_temperature,
                                                                  CUSTOM_MILLIS, hp_.get_update_interval()))));
     if (power_opt) last_report_on_ = power_byte == POWER[1];
     if (released) this->releaseHeatCool(receivedSettings);
@@ -408,8 +408,7 @@ void HeatPumpProfile::reconcile_power_mode(heatpumpSettings& settings, bool upda
         // The remote switched the head off, or to DRY or FAN. Otherwise restore_setpoints
         // would bring HEAT_COOL back after a reboot.
         this->save_setpoints();
-    } else if (managed && settings.mode != nullptr && settings.power != nullptr && strcmp(settings.power, "ON") == 0) {
-        heat_cool_.adopt(settings.mode, settings_carry_temperature_ ? settings.temperature : NAN, CUSTOM_MILLIS);
+
     }
 }
 
@@ -1104,7 +1103,7 @@ void HeatPumpProfile::reset() {
     // A command queued for the session that ended was decided on what that session reported.
     if (heat_cool_queued_) HeatPumpProtocol::cancel_heat_cool(hp_.wantedSettings);
     heat_cool_queued_ = false;
-    heat_cool_.reconnected();
+    heat_cool_.reconnected(CUSTOM_MILLIS);
 }
 
 void HeatPumpProfile::reevaluate_heat_cool(bool direction_reply) {
@@ -1220,14 +1219,13 @@ void HeatPumpProfile::restore_setpoints() {
         else ESP_LOGW("restore", "restore_setpoints: saved HEAT_COOL band found but dual_setpoint not enabled; ignoring");
         return;
     }
-    // Preserve the restored HEAT_COOL band when hardware reports HEAT, COOL or AUTO.
-    // OFF and the other supported mode transitions are still reconciled normally.
-    // A band saved with crossed edges would never be acted on.
-    const cn105_protocol::DualBand band = cn105_protocol::ordered_band(s.target_low, s.target_high);
-    hp_.mode = climate::CLIMATE_MODE_HEAT_COOL;
-    hp_.setTargetTemperatureLow(band.low);
-    hp_.setTargetTemperatureHigh(band.high);
-    ESP_LOGI("restore", "restore_setpoints: restored HEAT_COOL band low=%.1f high=%.1f", band.low, band.high);
+    // The preference stores the sliders, but no confirmed hardware mode or target.
+    // On a managed head only HA can take control from the first settings reply.
+    hp_.setTargetTemperatureLow(s.target_low);
+    hp_.setTargetTemperatureHigh(s.target_high);
+    if (hp_.auto_band_control_) this->orderHeatCoolBand();
+    else hp_.mode = climate::CLIMATE_MODE_HEAT_COOL;
+    ESP_LOGI("restore", "Restored HEAT_COOL band low=%.1f high=%.1f", hp_.getTargetTemperatureLow(), hp_.getTargetTemperatureHigh());
 }
 
 void HeatPumpProfile::save_setpoints() {

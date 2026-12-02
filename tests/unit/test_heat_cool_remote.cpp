@@ -243,7 +243,7 @@ protected:
         current = {};
         if (queued) HeatPumpProtocol::cancel_heat_cool(wanted);
         queued = false;
-        controller.reconnected();
+        controller.reconnected(now);
     }
 
     // Power cycle of the ESP with restore_setpoints enabled. The head keeps running.

@@ -350,19 +350,19 @@ TEST_F(HeatCoolControllerTest, HeadWithoutDirectionRepliesDecidesOnTheRoomReply)
 TEST_F(HeatCoolControllerTest, ReconnectKeepsARequestFromHomeAssistantOnly) {
     room = 20.5f;
     expect_decision(HeatCoolDrive::HEAT, 21);
-    controller.reconnected();
+    controller.reconnected(now);
     EXPECT_EQ(controller.drive(), HeatCoolDrive::NONE);
 
     low = 20;
     expect_decision(HeatCoolDrive::AUTO, 21.5f, true);
-    controller.reconnected();
+    controller.reconnected(now);
     EXPECT_EQ(controller.drive(), HeatCoolDrive::AUTO);
     controller.adopt("COOL", 24, now); // the first reply after the reconnect
     EXPECT_EQ(controller.drive(), HeatCoolDrive::AUTO);
 
     // An unconfirmed write cannot establish authority in a new session.
     controller.transmitted(now);
-    controller.reconnected();
+    controller.reconnected(now);
     EXPECT_EQ(controller.drive(), HeatCoolDrive::NONE);
     controller.adopt("AUTO", 22, now);
     report_direction(0x00);

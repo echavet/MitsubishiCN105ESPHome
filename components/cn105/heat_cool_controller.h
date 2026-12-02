@@ -164,11 +164,14 @@ class HeatCoolController {
         last_report_ms_ = now;
     }
 
-    /// The connection to the head was set up again. A request from Home Assistant that
-    /// has not been written still stands. Everything else is read from the head again:
-    /// the caller drops a queued repeat, so nothing would be left to end that request.
-    void reconnected() {
-        if (!(awaiting_ && user_request_ && !written_)) *this = {};
+    /// Revalidate the last confirmed pair on reconnect. An unfinished automatic
+    /// command has no authority in the new session. Keep an unsent HA request.
+    void reconnected(uint32_t now) {
+        if (awaiting_ && user_request_ && !written_) return;
+        const char* confirmed_mode = !awaiting_ ? seen_mode_ : nullptr;
+        const float confirmed_target = seen_target_;
+        *this = {};
+        if (std::isfinite(confirmed_target)) adopt(confirmed_mode, confirmed_target, now);
     }
 
     /// A written request from Home Assistant has not been confirmed or given up. It can
