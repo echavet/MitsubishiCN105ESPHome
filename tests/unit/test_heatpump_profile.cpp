@@ -1,0 +1,277 @@
+#include "cn105.h"
+#include <gtest/gtest.h>
+#include <array>
+
+using namespace esphome;
+using namespace esphome::climate;
+using cn105::HeatPumpProtocol;
+
+heatpumpStatus cn105::Cn105ProtocolProfile::decode_room_status(const uint8_t* data,
+                                                               const heatpumpStatus& previous) const {
+    return cn105::CommonProtocol::decode_room_status(data, previous);
+}
+
+namespace {
+
+// The head changes only the fields flagged in the real profile's SET payload.
+// The UART integration bench separately exercises framing, scheduling and ACKs.
+class BandProfile : public ::testing::Test {
+protected:
+    CN105Climate hp;
+    uint8_t mode = 8, vane = 0, fan = 0, wide = 0;
+    float target = 21, room = 22;
+    bool on = true;
+    std::vector<std::array<uint8_t, 22>> writes;
+
+    void SetUp() override {
+        profile_test_ms = 100000;
+        test_preferences.records.clear();
+    }
+    void settings() {
+        std::fill_n(hp.data, sizeof(hp.data), 0);
+        hp.data[0] = 2;
+        hp.data[3] = on;
+        hp.data[4] = mode;
+        hp.data[6] = fan;
+        hp.data[7] = vane;
+        hp.data[10] = wide;
+        hp.data[11] = static_cast<uint8_t>(128 + 2 * target);
+        hp.profile.decode_settings();
+    }
+    void telemetry() {
+        uint8_t data[16]{};
+        data[0] = 3;
+        data[6] = static_cast<uint8_t>(128 + 2 * room);
+        hp.statusChanged(hp.profile.decode_room_status(data, hp.currentStatus));
+        std::fill_n(hp.data, sizeof(hp.data), 0);
+        hp.data[0] = 9;
+        hp.data[5] = 2;  // AUTO_HEAT, including on heads that give no OFF hint
+        hp.profile.decode_submode();
+    }
+    void send(bool apply = true) {
+        if (!hp.wantedSettings.hasChanged) return;
+        auto& frame = writes.emplace_back();
+        hp.profile.encode_control(frame.data());
+        if (apply) {
+            if (frame[6] & 1) on = frame[8] != 0;
+            if (frame[6] & 2) mode = frame[9];
+            if (frame[6] & 4) target = (frame[19] - 128) / 2.0f;
+            if (frame[6] & 8) fan = frame[11];
+            if (frame[6] & 16) vane = frame[12];
+            if (frame[7] & 1) wide = frame[18];
+        }
+        hp.profile.apply_wanted_settings();
+        hp.wantedSettings.resetSettings();
+    }
+    void polls(int count) {
+        for (int i = 0; i < count; ++i) {
+            profile_test_ms += 2000;
+            settings();
+            telemetry();
+            send();
+        }
+    }
+    void select_band() {
+        hp.mode = CLIMATE_MODE_HEAT_COOL;
+        hp.low = 21;
+        hp.high = 23;
+        hp.profile.control_mode();
+        hp.wantedSettings.hasChanged = true;
+    }
+    void establish() {
+        polls(2);
+        select_band();
+        send();
+        polls(8);
+        ASSERT_EQ(hp.mode, CLIMATE_MODE_HEAT_COOL);
+        ASSERT_EQ(mode, 8);
+        ASSERT_EQ(target, 21);
+        writes.clear();
+    }
+    void queue_cool() {
+        room = 25;
+        telemetry();
+        settings();
+        ASSERT_TRUE(hp.wantedSettings.hasChanged);
+        ASSERT_STREQ(hp.wantedSettings.mode, "COOL");
+    }
+};
+
+TEST_F(BandProfile, RemoteAutoWithRequestedTargetReleasesWithoutRetry) {
+    establish();
+    queue_cool();
+    send();
+    ASSERT_EQ(writes.size(), 1U);
+    EXPECT_EQ(writes.front()[6], 0x06);
+    ASSERT_EQ(mode, 3);
+    ASSERT_EQ(target, 23);
+    mode = 8;  // IR selects AUTO/23 before any settings confirmation.
+    settings();
+    EXPECT_EQ(hp.mode, CLIMATE_MODE_AUTO);
+    polls(90);
+    EXPECT_EQ(writes.size(), 1U);
+    EXPECT_EQ(mode, 8);
+    EXPECT_EQ(target, 23);
+}
+
+TEST_F(BandProfile, UnchangedPreWritePairCannotAuthorizeARetry) {
+    establish();
+    queue_cool();
+    send(false);  // Same observations as IR returning to AUTO/21.
+    polls(90);
+    EXPECT_EQ(hp.mode, CLIMATE_MODE_AUTO);
+    EXPECT_EQ(writes.size(), 1U);
+    EXPECT_EQ(mode, 8);
+    EXPECT_EQ(target, 21);
+}
+
+TEST_F(BandProfile, LateOffAfterAnIgnoredHAWriteReconcilesAndStaysOff) {
+    polls(2);
+    room = 19;
+    telemetry();
+    select_band();
+    send(false);
+    ASSERT_EQ(writes.size(), 1U);
+    ASSERT_EQ(writes.front()[6], 7);
+    profile_test_ms += 12000;
+    settings();
+    telemetry();  // A retry would now be waiting for the transmit slot.
+    on = false;
+    settings();
+    polls(90);
+    EXPECT_EQ(hp.mode, CLIMATE_MODE_OFF);
+    EXPECT_STREQ(hp.currentSettings.power, "OFF");
+    EXPECT_EQ(writes.size(), 1U);
+    EXPECT_FALSE(on);
+}
+
+TEST_F(BandProfile, ObservedOffCancelsAnUnsentHAOnButKeepsAnExplicitVane) {
+    polls(2);
+    select_band();
+    hp.profile.set_vane_setting("SWING");
+    on = false;
+    settings();
+    polls(15);
+    ASSERT_EQ(writes.size(), 1U);
+    EXPECT_EQ(writes.front()[6], 0x10);
+    EXPECT_EQ(vane, 7);
+    EXPECT_EQ(hp.mode, CLIMATE_MODE_OFF);
+    EXPECT_FALSE(on);
+}
+
+TEST_F(BandProfile, OffCancelsQueuedAutomaticFieldsAndPreservesExplicitFan) {
+    establish();
+    queue_cool();
+    hp.fan_mode = CLIMATE_FAN_QUIET;
+    hp.profile.control_fan();
+    on = false;
+    settings();
+    polls(15);
+    ASSERT_EQ(writes.size(), 1U);
+    EXPECT_EQ(writes.front()[6], 0x08);
+    EXPECT_EQ(hp.mode, CLIMATE_MODE_OFF);
+}
+
+TEST_F(BandProfile, IRVaneInGraceReleasesAndKeepsItsPosition) {
+    establish();
+    hp.profile.set_vane_setting("SWING");
+    hp.wantedSettings.hasChanged = true;
+    send();
+    ASSERT_EQ(vane, 7);
+    profile_test_ms += 500;
+    vane = 4;
+    room = 25;
+    settings();
+    polls(15);
+    EXPECT_EQ(vane, 4);
+    EXPECT_EQ(writes.size(), 1U);
+    EXPECT_EQ(hp.mode, CLIMATE_MODE_AUTO);
+}
+
+TEST_F(BandProfile, BandEditCarriesOnlyRequestedFields) {
+    establish();
+    hp.profile.set_vane_setting("SWING");
+    hp.wantedSettings.hasChanged = true;
+    send();
+    polls(2);
+    hp.low = 20;
+    hp.profile.control_temperature();
+    hp.wantedSettings.hasChanged = true;
+    vane = 4;  // IR changes the vane after the last poll.
+    send();
+    ASSERT_EQ(writes.size(), 2U);
+    EXPECT_EQ(writes.back()[6], 0x06);
+    EXPECT_EQ(vane, 4);
+}
+
+TEST_F(BandProfile, FanOrHorizontalVaneTakeoverReleases) {
+    for (bool change_fan : {true, false}) {
+        wide = 3;
+        establish();
+        if (change_fan) fan = 2;
+        else wide = 4;
+        room = 25;
+        polls(15);
+        EXPECT_TRUE(writes.empty());
+        EXPECT_EQ(hp.mode, CLIMATE_MODE_AUTO);
+        room = 22;
+    }
+}
+
+TEST_F(BandProfile, ReconnectKeepsTheRemoteTarget) {
+    establish();
+    hp.currentSettings.resetSettings();
+    hp.profile.reset();
+    mode = 1;
+    target = 20;
+    polls(15);
+    EXPECT_TRUE(writes.empty());
+    EXPECT_EQ(target, 20);
+    EXPECT_EQ(hp.mode, CLIMATE_MODE_HEAT);
+}
+
+TEST_F(BandProfile, RestoredBandCannotTakeOverRemoteHeat) {
+    hp.restore_setpoints_ = true;
+    auto record = HeatPumpProtocol::saved_setpoint_state(CLIMATE_MODE_HEAT_COOL, 21, 23);
+    global_preferences->make_preference<decltype(record)>(1 ^ 0x53504E54UL).save(&record);
+    hp.profile.restore_setpoints();
+    hp.profile.reset();
+    mode = 1;
+    target = 20;
+    polls(15);
+    EXPECT_TRUE(writes.empty());
+    EXPECT_EQ(target, 20);
+    EXPECT_EQ(hp.mode, CLIMATE_MODE_HEAT);
+}
+
+TEST_F(BandProfile, RemoteOffBetweenSettingsAndTelemetryNeedsNoSubmodeHint) {
+    establish();
+    settings();
+    on = false;
+    room = 25;
+    telemetry();
+    send();
+    polls(15);
+    EXPECT_TRUE(writes.empty());
+    EXPECT_EQ(hp.mode, CLIMATE_MODE_OFF);
+    EXPECT_FALSE(on);
+}
+
+TEST_F(BandProfile, OptionOffCrossedRestorePreservesTheLegacyWireTarget) {
+    hp.auto_band_control_ = false;
+    hp.restore_setpoints_ = true;
+    auto record = HeatPumpProtocol::saved_setpoint_state(CLIMATE_MODE_HEAT_COOL, 24, 20);
+    global_preferences->make_preference<decltype(record)>(1 ^ 0x53504E54UL).save(&record);
+    hp.profile.restore_setpoints();
+    EXPECT_EQ(hp.low, 24);
+    EXPECT_EQ(hp.high, 20);
+    polls(5);
+    hp.high = 23;
+    hp.profile.control_temperature();
+    hp.wantedSettings.hasChanged = true;
+    send();
+    ASSERT_EQ(writes.size(), 1U);
+    EXPECT_EQ(writes.front()[6], 4);
+    EXPECT_EQ(writes.front()[19], 0xb0);
+}
+}  // namespace
