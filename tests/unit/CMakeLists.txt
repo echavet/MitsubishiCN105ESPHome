@@ -51,7 +51,6 @@ add_executable(cn105_tests
     test_idle_dual_band.cpp
     test_heat_cool_controller.cpp
     test_heat_cool_drive.cpp
-    test_heat_cool_remote.cpp
     test_arduino_macros.cpp
 )
 
@@ -78,6 +77,7 @@ add_executable(cn105_heatpump_profile_tests
     "${CMAKE_CURRENT_BINARY_DIR}/heatpump_profile.cpp"
     "${CN105_SRC_DIR}/heatpump_functions_protocol.cpp"
     test_heatpump_profile.cpp
+    test_heat_cool_remote.cpp
 )
 target_include_directories(cn105_heatpump_profile_tests BEFORE PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/profile_mocks")
 target_link_libraries(cn105_heatpump_profile_tests GTest::gtest_main)

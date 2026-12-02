@@ -46,12 +46,6 @@ struct HeatPumpProtocol {
         if (wanted.power == nullptr && wanted.fan == nullptr && wanted.vane == nullptr && wanted.wideVane == nullptr)
             wanted.hasChanged = false;
     }
-    // A reply that shows the head off was not caused by a command that has not been
-    // written. What a running head shows is judged by HeatCoolController::settings_report():
-    // dropping a queued repeat here as well would leave its request without an end.
-    static bool supersedes_queued_heat_cool(const heatpumpSettings& settings) {
-        return settings.power != nullptr && std::strcmp(settings.power, "ON") != 0;
-    }
     // The setpoint a settings reply carries after `setting` was requested.
     static float readback_temperature(float setting, bool encoding_b, bool special_table) {
         setting = calculate_temperature_setting(setting, encoding_b, special_table);
