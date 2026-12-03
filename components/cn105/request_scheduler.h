@@ -177,6 +177,7 @@ namespace esphome {
         ContextCallback context_callback_;          // Callback to get the CN105Climate context
         AbandonCallback abandon_callback_;          // Callback to stop waiting after a soft timeout
         std::string next_timeout_name_ = "info_next_after_response";  // set_timeout keeps the name pointer
+        uint32_t session_ = 0;                      // bumped when in-flight work is forgotten; a gap timer armed before that is stale
 
         /**
          * @brief Sends a specific request by its code

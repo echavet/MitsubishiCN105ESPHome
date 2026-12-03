@@ -29,6 +29,7 @@ void RequestScheduler::register_request(InfoRequest& req) {
 void RequestScheduler::clear_requests() {
     requests_.clear();
     current_request_index_ = -1;
+    ++session_;
 }
 
 void RequestScheduler::disable_request(uint8_t code) {
@@ -233,7 +234,13 @@ bool RequestScheduler::process_response(uint8_t code, CN105Climate* context) {
     // Let the line go idle before the next write (see RESPONSE_GAP_MS). send_next_after()
     // also ends the cycle, and ending it can write the remote temperature packet.
     if (timeout_callback_) {
-        timeout_callback_(next_timeout_name_, RESPONSE_GAP_MS, [this, code]() { this->send_next_after(code); });
+        // A link drop (reset_pending) or clear_requests() during the gap makes this timer stale:
+        // it must not continue the dead cycle or fork the new session's.
+        const uint32_t session = session_;
+        timeout_callback_(next_timeout_name_, RESPONSE_GAP_MS, [this, code, session]() {
+            if (session != this->session_) return;
+            this->send_next_after(code);
+        });
     } else {
         send_next_after(code, context);
     }
@@ -253,6 +260,7 @@ void RequestScheduler::reset_pending() {
         req.awaiting = false;
     }
     current_request_index_ = -1;
+    ++session_;
 }
 
 void RequestScheduler::loop() {

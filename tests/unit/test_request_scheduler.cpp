@@ -4,8 +4,14 @@
 /// The scheduler keeps at most one request outstanding. A reply only advances the cycle
 /// while its request is awaiting; duplicates and replies to a request that was given up
 /// on (soft timeout) are ignored, so the cycle can never fork into two outstanding requests.
+///
+/// After a reply the scheduler waits for the line to go idle before the next write: it arms
+/// a named timer and sends from that timer. The harnesses below therefore keep timers with a
+/// due time and only run them when a test advances the fake clock. Running them on arming
+/// would hide the gap: the suite would still pass with the delay set to 0 ms.
 #include <gtest/gtest.h>
 #include <cstdint>
+#include <cstdio>
 #include <functional>
 #include <string>
 #include <vector>
@@ -35,10 +41,83 @@ constexpr uint8_t kStandbyCode = 0x09;
 constexpr uint8_t kStatusCode = 0x06;
 constexpr uint32_t kStandbySoftTimeoutMs = 500;
 
-struct PendingTimeout {
-    std::string name;
-    uint32_t delayMs;
-    std::function<void()> callback;
+// The requirement, stated here on purpose instead of reading RequestScheduler::RESPONSE_GAP_MS:
+// a change to the production constant or timer name must fail these tests, not follow along.
+constexpr uint32_t kResponseGapMs = 10;
+constexpr const char* kNextAfterResponseTimer = "info_next_after_response";
+
+std::string softTimeoutName(uint8_t code) {
+    char name[32];
+    std::snprintf(name, sizeof(name), "info_timeout_0x%02X", code);
+    return name;
+}
+
+// ESPHome-style named timeouts on the fake clock. Nothing runs when a timer is armed;
+// advance() moves the clock and fires what is due, in due order.
+struct FakeTimers {
+    struct Timer {
+        std::string name;
+        uint32_t delayMs;
+        uint32_t dueMs;
+        std::function<void()> callback;
+    };
+    std::vector<Timer> timers;
+
+    // Like set_timeout: a timer with the same name is replaced.
+    void set(const std::string& name, uint32_t delayMs, std::function<void()> callback) {
+        cancel(name);
+        timers.push_back({name, delayMs, fakeClockMs + delayMs, std::move(callback)});
+    }
+
+    void cancel(const std::string& name) {
+        for (size_t i = 0; i < timers.size(); ++i) {
+            if (timers[i].name == name) {
+                timers.erase(timers.begin() + static_cast<std::ptrdiff_t>(i));
+                return;
+            }
+        }
+    }
+
+    const Timer* find(const std::string& name) const {
+        for (const auto& timer : timers) {
+            if (timer.name == name) return &timer;
+        }
+        return nullptr;
+    }
+
+    // Run one named timer now, without moving the clock (a soft timeout that "expired").
+    bool fire(const std::string& name) {
+        for (size_t i = 0; i < timers.size(); ++i) {
+            if (timers[i].name == name) {
+                std::function<void()> callback = std::move(timers[i].callback);
+                timers.erase(timers.begin() + static_cast<std::ptrdiff_t>(i));
+                callback();
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Moves the fake clock and fires every timer that falls due, earliest first.
+    // Loops because a fired callback can arm another timer that is also due.
+    void advance(uint32_t ms) {
+        const uint32_t target = fakeClockMs + ms;
+        for (;;) {
+            int best = -1;
+            for (size_t i = 0; i < timers.size(); ++i) {
+                if (timers[i].dueMs <= target &&
+                    (best < 0 || timers[i].dueMs < timers[static_cast<size_t>(best)].dueMs)) {
+                    best = static_cast<int>(i);
+                }
+            }
+            if (best < 0) break;
+            Timer due = std::move(timers[static_cast<size_t>(best)]);
+            timers.erase(timers.begin() + best);
+            if (due.dueMs > fakeClockMs) fakeClockMs = due.dueMs;
+            due.callback();
+        }
+        fakeClockMs = target;
+    }
 };
 
 class SchedulerHarness {
@@ -47,12 +126,14 @@ public:
         : scheduler(
             [this](uint8_t code) { this->sentCodes.push_back(code); return true; },
             [this](const std::string& name, uint32_t delayMs, std::function<void()> callback) {
-                this->replaceTimeout(name, delayMs, std::move(callback));
+                this->timers.set(name, delayMs, std::move(callback));
             },
             [this]() { ++this->terminateCount; },
             [this]() -> CN105Climate* { return &this->climate; },
             [this]() { ++this->abandonCount; }
         ) {
+        fakeClockMs = 1000;
+
         InfoRequest settings("settings", "Settings", kSettingsCode, 3, 0);
         settings.onResponse = [this](CN105Climate&) { this->respondedCodes.push_back(kSettingsCode); };
         this->scheduler.register_request(settings);
@@ -70,38 +151,26 @@ public:
         this->scheduler.send_next_after(0x00);
     }
 
+    void advance(uint32_t ms) { this->timers.advance(ms); }
+
+    // A reply, followed by the idle gap the scheduler waits before the next write.
+    bool respond(uint8_t code) {
+        const bool handled = this->scheduler.process_response(code);
+        this->advance(kResponseGapMs);
+        return handled;
+    }
+
     bool fireTimeoutFor(uint8_t code) {
-        char name[32];
-        std::snprintf(name, sizeof(name), "info_timeout_0x%02X", code);
-        for (size_t index = 0; index < this->pendingTimeouts.size(); ++index) {
-            if (this->pendingTimeouts[index].name == name) {
-                std::function<void()> callback = this->pendingTimeouts[index].callback;
-                this->pendingTimeouts.erase(this->pendingTimeouts.begin() + index);
-                callback();
-                return true;
-            }
-        }
-        return false;
+        return this->timers.fire(softTimeoutName(code));
     }
 
     CN105Climate climate;
     std::vector<uint8_t> sentCodes;
     std::vector<uint8_t> respondedCodes;
-    std::vector<PendingTimeout> pendingTimeouts;
+    FakeTimers timers;
     int terminateCount = 0;
     int abandonCount = 0;
     RequestScheduler scheduler;
-
-private:
-    void replaceTimeout(const std::string& name, uint32_t delayMs, std::function<void()> callback) {
-        for (size_t index = 0; index < this->pendingTimeouts.size(); ++index) {
-            if (this->pendingTimeouts[index].name == name) {
-                this->pendingTimeouts.erase(this->pendingTimeouts.begin() + index);
-                break;
-            }
-        }
-        this->pendingTimeouts.push_back({name, delayMs, std::move(callback)});
-    }
 };
 
 }  // namespace
@@ -115,14 +184,14 @@ TEST(RequestScheduler, CycleSendsOneRequestPerReply) {
     harness.startCycle();
     EXPECT_EQ(harness.sentCodes, (std::vector<uint8_t>{kSettingsCode}));
 
-    EXPECT_TRUE(harness.scheduler.process_response(kSettingsCode));
+    EXPECT_TRUE(harness.respond(kSettingsCode));
     EXPECT_EQ(harness.sentCodes, (std::vector<uint8_t>{kSettingsCode, kStandbyCode}));
 
-    EXPECT_TRUE(harness.scheduler.process_response(kStandbyCode));
+    EXPECT_TRUE(harness.respond(kStandbyCode));
     EXPECT_EQ(harness.sentCodes, (std::vector<uint8_t>{kSettingsCode, kStandbyCode, kStatusCode}));
     EXPECT_EQ(harness.terminateCount, 0);
 
-    EXPECT_TRUE(harness.scheduler.process_response(kStatusCode));
+    EXPECT_TRUE(harness.respond(kStatusCode));
     EXPECT_EQ(harness.terminateCount, 1);
     EXPECT_EQ(harness.respondedCodes, (std::vector<uint8_t>{kSettingsCode, kStandbyCode, kStatusCode}));
 }
@@ -130,8 +199,63 @@ TEST(RequestScheduler, CycleSendsOneRequestPerReply) {
 TEST(RequestScheduler, UnmanagedCodeIsNotHandled) {
     SchedulerHarness harness;
     harness.startCycle();
-    EXPECT_FALSE(harness.scheduler.process_response(0x77));
+    EXPECT_FALSE(harness.respond(0x77));
     EXPECT_EQ(harness.sentCodes, (std::vector<uint8_t>{kSettingsCode}));
+}
+
+// ════════════════════════════════════════════════════════════════
+// Idle gap between a reply and the next write (#780)
+// ════════════════════════════════════════════════════════════════
+
+TEST(RequestScheduler, NextRequestWaitsForTheResponseGap) {
+    SchedulerHarness harness;
+    harness.startCycle();
+    ASSERT_TRUE(harness.scheduler.process_response(kSettingsCode));
+
+    const auto* timer = harness.timers.find(kNextAfterResponseTimer);
+    ASSERT_NE(timer, nullptr) << "the next request must be deferred through a timer";
+    EXPECT_EQ(timer->delayMs, kResponseGapMs);
+    EXPECT_EQ(harness.sentCodes, (std::vector<uint8_t>{kSettingsCode}));
+
+    harness.advance(kResponseGapMs - 1);
+    EXPECT_EQ(harness.sentCodes, (std::vector<uint8_t>{kSettingsCode})) << "sent before the gap elapsed";
+
+    harness.advance(1);
+    EXPECT_EQ(harness.sentCodes, (std::vector<uint8_t>{kSettingsCode, kStandbyCode}));
+    EXPECT_EQ(harness.timers.find(kNextAfterResponseTimer), nullptr);
+}
+
+TEST(RequestScheduler, EndOfCycleWaitsForTheResponseGap) {
+    // send_next_after() also ends the cycle, and ending it can write the remote temperature
+    // packet, so that write needs the same idle time.
+    SchedulerHarness harness;
+    harness.startCycle();
+    ASSERT_TRUE(harness.respond(kSettingsCode));
+    ASSERT_TRUE(harness.respond(kStandbyCode));
+    ASSERT_EQ(harness.sentCodes.back(), kStatusCode);
+
+    ASSERT_TRUE(harness.scheduler.process_response(kStatusCode));
+    EXPECT_EQ(harness.terminateCount, 0);
+
+    harness.advance(kResponseGapMs - 1);
+    EXPECT_EQ(harness.terminateCount, 0) << "cycle ended before the gap elapsed";
+
+    harness.advance(1);
+    EXPECT_EQ(harness.terminateCount, 1);
+}
+
+TEST(RequestScheduler, WithoutATimeoutCallbackTheNextRequestIsSentAtOnce) {
+    std::vector<uint8_t> sentCodes;
+    RequestScheduler scheduler([&sentCodes](uint8_t code) { sentCodes.push_back(code); return true; });
+    InfoRequest settings("settings", "Settings", kSettingsCode, 3, 0);
+    scheduler.register_request(settings);
+    InfoRequest status("status", "Status", kStatusCode, 3, 0);
+    scheduler.register_request(status);
+
+    scheduler.send_next_after(0x00);
+    ASSERT_TRUE(scheduler.process_response(kSettingsCode));
+
+    EXPECT_EQ(sentCodes, (std::vector<uint8_t>{kSettingsCode, kStatusCode}));
 }
 
 // ════════════════════════════════════════════════════════════════
@@ -141,10 +265,25 @@ TEST(RequestScheduler, UnmanagedCodeIsNotHandled) {
 TEST(RequestScheduler, DuplicateReplyDoesNotSendAnotherRequest) {
     SchedulerHarness harness;
     harness.startCycle();
-    ASSERT_TRUE(harness.scheduler.process_response(kSettingsCode));
+    ASSERT_TRUE(harness.respond(kSettingsCode));
     ASSERT_EQ(harness.sentCodes.size(), 2u);
 
-    EXPECT_TRUE(harness.scheduler.process_response(kSettingsCode));
+    EXPECT_TRUE(harness.respond(kSettingsCode));
+
+    EXPECT_EQ(harness.sentCodes, (std::vector<uint8_t>{kSettingsCode, kStandbyCode}));
+    EXPECT_EQ(harness.respondedCodes, (std::vector<uint8_t>{kSettingsCode}));
+}
+
+TEST(RequestScheduler, DuplicateReplyDuringTheGapDoesNotArmASecondSend) {
+    SchedulerHarness harness;
+    harness.startCycle();
+    ASSERT_TRUE(harness.scheduler.process_response(kSettingsCode));   // gap timer armed
+    ASSERT_NE(harness.timers.find(kNextAfterResponseTimer), nullptr);
+
+    EXPECT_TRUE(harness.scheduler.process_response(kSettingsCode));   // duplicate, still inside the gap
+    EXPECT_EQ(harness.timers.timers.size(), 1u);
+
+    harness.advance(kResponseGapMs);
 
     EXPECT_EQ(harness.sentCodes, (std::vector<uint8_t>{kSettingsCode, kStandbyCode}));
     EXPECT_EQ(harness.respondedCodes, (std::vector<uint8_t>{kSettingsCode}));
@@ -152,7 +291,7 @@ TEST(RequestScheduler, DuplicateReplyDoesNotSendAnotherRequest) {
 
 TEST(RequestScheduler, ReplyBeforeAnyRequestIsIgnored) {
     SchedulerHarness harness;
-    EXPECT_TRUE(harness.scheduler.process_response(kSettingsCode));
+    EXPECT_TRUE(harness.respond(kSettingsCode));
     EXPECT_TRUE(harness.sentCodes.empty());
     EXPECT_TRUE(harness.respondedCodes.empty());
     EXPECT_EQ(harness.terminateCount, 0);
@@ -162,7 +301,7 @@ TEST(RequestScheduler, ReplyForARequestThatIsNotTheCurrentOneIsIgnored) {
     SchedulerHarness harness;
     harness.startCycle();
 
-    EXPECT_TRUE(harness.scheduler.process_response(kStatusCode));
+    EXPECT_TRUE(harness.respond(kStatusCode));
 
     EXPECT_EQ(harness.sentCodes, (std::vector<uint8_t>{kSettingsCode}));
     EXPECT_TRUE(harness.respondedCodes.empty());
@@ -175,10 +314,11 @@ TEST(RequestScheduler, ReplyForARequestThatIsNotTheCurrentOneIsIgnored) {
 TEST(RequestScheduler, SoftTimeoutAbandonsThenAdvancesOnce) {
     SchedulerHarness harness;
     harness.startCycle();
-    ASSERT_TRUE(harness.scheduler.process_response(kSettingsCode));
+    ASSERT_TRUE(harness.respond(kSettingsCode));
     ASSERT_EQ(harness.sentCodes.back(), kStandbyCode);
-    ASSERT_EQ(harness.pendingTimeouts.size(), 1u);
-    EXPECT_EQ(harness.pendingTimeouts[0].delayMs, kStandbySoftTimeoutMs);
+    const auto* timer = harness.timers.find(softTimeoutName(kStandbyCode));
+    ASSERT_NE(timer, nullptr);
+    EXPECT_EQ(timer->delayMs, kStandbySoftTimeoutMs);
 
     ASSERT_TRUE(harness.fireTimeoutFor(kStandbyCode));
 
@@ -189,11 +329,11 @@ TEST(RequestScheduler, SoftTimeoutAbandonsThenAdvancesOnce) {
 TEST(RequestScheduler, ReplyAfterSoftTimeoutIsIgnored) {
     SchedulerHarness harness;
     harness.startCycle();
-    ASSERT_TRUE(harness.scheduler.process_response(kSettingsCode));
+    ASSERT_TRUE(harness.respond(kSettingsCode));
     ASSERT_TRUE(harness.fireTimeoutFor(kStandbyCode));
     const std::vector<uint8_t> sentBeforeReply = harness.sentCodes;
 
-    EXPECT_TRUE(harness.scheduler.process_response(kStandbyCode));
+    EXPECT_TRUE(harness.respond(kStandbyCode));
 
     EXPECT_EQ(harness.sentCodes, sentBeforeReply);
     EXPECT_EQ(harness.terminateCount, 0);
@@ -203,8 +343,8 @@ TEST(RequestScheduler, ReplyAfterSoftTimeoutIsIgnored) {
 TEST(RequestScheduler, TimerLeftOverFromAnAnsweredRequestDoesNothing) {
     SchedulerHarness harness;
     harness.startCycle();
-    ASSERT_TRUE(harness.scheduler.process_response(kSettingsCode));
-    ASSERT_TRUE(harness.scheduler.process_response(kStandbyCode));
+    ASSERT_TRUE(harness.respond(kSettingsCode));
+    ASSERT_TRUE(harness.respond(kStandbyCode));
     const std::vector<uint8_t> sentBeforeTimer = harness.sentCodes;
 
     ASSERT_TRUE(harness.fireTimeoutFor(kStandbyCode));
@@ -217,15 +357,15 @@ TEST(RequestScheduler, RepeatedSoftTimeoutsDisableTheRequest) {
     SchedulerHarness harness;
     for (int attempt = 0; attempt < 3; ++attempt) {
         harness.startCycle();
-        ASSERT_TRUE(harness.scheduler.process_response(kSettingsCode));
+        ASSERT_TRUE(harness.respond(kSettingsCode));
         ASSERT_TRUE(harness.fireTimeoutFor(kStandbyCode));
-        ASSERT_TRUE(harness.scheduler.process_response(kStatusCode));
+        ASSERT_TRUE(harness.respond(kStatusCode));
     }
     EXPECT_EQ(harness.abandonCount, 3);
 
     harness.sentCodes.clear();
     harness.startCycle();
-    ASSERT_TRUE(harness.scheduler.process_response(kSettingsCode));
+    ASSERT_TRUE(harness.respond(kSettingsCode));
     EXPECT_EQ(harness.sentCodes, (std::vector<uint8_t>{kSettingsCode, kStatusCode}));
 }
 
@@ -252,8 +392,8 @@ TEST(RequestScheduler, SoftTimeoutWithoutAbandonCallbackStillAdvances) {
 TEST(RequestScheduler, ResetPendingMakesStaleSoftTimeoutHarmless) {
     SchedulerHarness harness;
     harness.startCycle();
-    ASSERT_TRUE(harness.scheduler.process_response(kSettingsCode));   // standby now awaiting, timer armed
-    ASSERT_EQ(harness.pendingTimeouts.size(), 1u);
+    ASSERT_TRUE(harness.respond(kSettingsCode));                      // standby now awaiting, timer armed
+    ASSERT_NE(harness.timers.find(softTimeoutName(kStandbyCode)), nullptr);
     const std::vector<uint8_t> sentBefore = harness.sentCodes;
 
     harness.scheduler.reset_pending();                                // link dropped
@@ -263,12 +403,43 @@ TEST(RequestScheduler, ResetPendingMakesStaleSoftTimeoutHarmless) {
     EXPECT_EQ(harness.sentCodes, sentBefore);                         // did not continue the dead cycle
 }
 
+TEST(RequestScheduler, ResetPendingDuringTheGapDoesNotContinueTheDeadCycle) {
+    SchedulerHarness harness;
+    harness.startCycle();
+    ASSERT_TRUE(harness.scheduler.process_response(kSettingsCode));   // gap timer armed, not yet fired
+    ASSERT_NE(harness.timers.find(kNextAfterResponseTimer), nullptr);
+
+    harness.scheduler.reset_pending();                                // link dropped inside the gap
+    harness.advance(kResponseGapMs);                                  // the dead session's timer comes due
+
+    EXPECT_EQ(harness.sentCodes, (std::vector<uint8_t>{kSettingsCode}));
+    EXPECT_EQ(harness.terminateCount, 0);
+}
+
+TEST(RequestScheduler, StaleGapTimerDoesNotForkTheNewSession) {
+    SchedulerHarness harness;
+    harness.startCycle();
+    ASSERT_TRUE(harness.scheduler.process_response(kSettingsCode));   // gap timer armed for the old session
+
+    harness.scheduler.reset_pending();                                // link dropped inside the gap
+    harness.startCycle();                                             // new session: settings awaiting again
+    ASSERT_EQ(harness.sentCodes, (std::vector<uint8_t>{kSettingsCode, kSettingsCode}));
+
+    harness.advance(kResponseGapMs);                                  // the old session's timer comes due
+
+    EXPECT_EQ(harness.sentCodes, (std::vector<uint8_t>{kSettingsCode, kSettingsCode}))
+        << "stale gap timer sent a second request while the new session awaits a reply";
+
+    EXPECT_TRUE(harness.respond(kSettingsCode));                      // the new session still advances normally
+    EXPECT_EQ(harness.sentCodes.back(), kStandbyCode);
+}
+
 TEST(RequestScheduler, ResetPendingIgnoresRepliesFromTheDeadSession) {
     SchedulerHarness harness;
     harness.startCycle();
     harness.scheduler.reset_pending();
 
-    EXPECT_TRUE(harness.scheduler.process_response(kSettingsCode));   // managed, but not awaiting
+    EXPECT_TRUE(harness.respond(kSettingsCode));                      // managed, but not awaiting
     EXPECT_TRUE(harness.respondedCodes.empty());
     EXPECT_EQ(harness.sentCodes, (std::vector<uint8_t>{kSettingsCode}));
 }
@@ -277,15 +448,15 @@ TEST(RequestScheduler, ResetPendingKeepsFailureCountsAndDisabledState) {
     SchedulerHarness harness;
     for (int attempt = 0; attempt < 3; ++attempt) {
         harness.startCycle();
-        ASSERT_TRUE(harness.scheduler.process_response(kSettingsCode));
+        ASSERT_TRUE(harness.respond(kSettingsCode));
         ASSERT_TRUE(harness.fireTimeoutFor(kStandbyCode));
-        ASSERT_TRUE(harness.scheduler.process_response(kStatusCode));
+        ASSERT_TRUE(harness.respond(kStatusCode));
     }                                                                 // standby is now disabled
 
     harness.scheduler.reset_pending();
     harness.sentCodes.clear();
     harness.startCycle();
-    ASSERT_TRUE(harness.scheduler.process_response(kSettingsCode));
+    ASSERT_TRUE(harness.respond(kSettingsCode));
     EXPECT_EQ(harness.sentCodes, (std::vector<uint8_t>{kSettingsCode, kStatusCode}));  // still skipped
 }
 
@@ -297,7 +468,7 @@ TEST(RequestScheduler, CycleWorksNormallyAfterReset) {
 
     harness.startCycle();
     EXPECT_EQ(harness.sentCodes, (std::vector<uint8_t>{kSettingsCode}));
-    EXPECT_TRUE(harness.scheduler.process_response(kSettingsCode));
+    EXPECT_TRUE(harness.respond(kSettingsCode));
     EXPECT_EQ(harness.sentCodes, (std::vector<uint8_t>{kSettingsCode, kStandbyCode}));
 }
 
@@ -316,6 +487,7 @@ TEST(RequestScheduler, FailedSendDoesNotMarkAwaitingOrArmTimeout) {
     EXPECT_TRUE(timeouts.empty());                         // no timer for a request that never went out
     EXPECT_TRUE(scheduler.process_response(kStandbyCode)); // managed...
     EXPECT_FALSE(responded);                               // ...but not awaiting, so ignored
+    EXPECT_TRUE(timeouts.empty());                         // and no gap timer armed either
 }
 
 TEST(RequestScheduler, FailedSendDoesNotConsumeTheIntervalSlot) {
@@ -362,7 +534,7 @@ public:
                 return true;
             },
             [this](const std::string& name, uint32_t delayMs, std::function<void()> callback) {
-                this->replaceTimeout(name, delayMs, std::move(callback));
+                this->timers.set(name, delayMs, std::move(callback));
             },
             [this]() { ++this->terminateCount; },
             [this]() -> CN105Climate* { return &this->climate; },
@@ -390,12 +562,15 @@ public:
     void startCycle() { this->scheduler.send_next_after(0x00); }
 
     // Mirrors getDataFromResponsePacket(): the gate decides first, the scheduler second.
-    // Returns false when the gate rejects the reply as stray.
+    // Returns false when the gate rejects the reply as stray. An accepted reply is followed
+    // by the idle gap, so the next request (if any) is out when this returns.
     bool deliver(uint8_t code) {
         if (!this->gate.complete(BusResponse::DATA, fakeClockMs, code).has_value()) {
             return false;
         }
-        return this->scheduler.process_response(code);
+        const bool handled = this->scheduler.process_response(code);
+        this->timers.advance(kResponseGapMs);
+        return handled;
     }
 
     // Mirrors disconnectUART(): drop the claim and forget every in-flight request.
@@ -405,38 +580,17 @@ public:
     }
 
     bool fireTimeoutFor(uint8_t code) {
-        char name[32];
-        std::snprintf(name, sizeof(name), "info_timeout_0x%02X", code);
-        for (size_t index = 0; index < this->pendingTimeouts.size(); ++index) {
-            if (this->pendingTimeouts[index].name == name) {
-                std::function<void()> callback = this->pendingTimeouts[index].callback;
-                this->pendingTimeouts.erase(this->pendingTimeouts.begin() + index);
-                callback();
-                return true;
-            }
-        }
-        return false;
+        return this->timers.fire(softTimeoutName(code));
     }
 
     CN105Climate climate;
     BusGate gate;
     std::vector<uint8_t> sentCodes;
     std::vector<uint8_t> respondedCodes;
-    std::vector<PendingTimeout> pendingTimeouts;
+    FakeTimers timers;
     int terminateCount = 0;
     int abandonCount = 0;
     RequestScheduler scheduler;
-
-private:
-    void replaceTimeout(const std::string& name, uint32_t delayMs, std::function<void()> callback) {
-        for (size_t index = 0; index < this->pendingTimeouts.size(); ++index) {
-            if (this->pendingTimeouts[index].name == name) {
-                this->pendingTimeouts.erase(this->pendingTimeouts.begin() + index);
-                break;
-            }
-        }
-        this->pendingTimeouts.push_back({name, delayMs, std::move(callback)});
-    }
 };
 
 }  // namespace
@@ -502,7 +656,7 @@ TEST(RequestSchedulerWithGate, DeadSessionLeftoversDoNotDisturbTheNewSession) {
     GatedHarness harness;
     harness.startCycle();
     ASSERT_TRUE(harness.deliver(kSettingsCode));                  // standby (0x09) outstanding, timer armed
-    ASSERT_EQ(harness.pendingTimeouts.size(), 1u);
+    ASSERT_EQ(harness.timers.timers.size(), 1u);                  // only standby's soft timeout is left
 
     harness.disconnect();                                         // link dropped
     harness.startCycle();                                         // new session: 0x02 claims the gate
