@@ -18,12 +18,14 @@ namespace esphome::cn105 {
 // ════════════════════════════════════════════════════════════════
 //
 // Sequence: CONNECT 0x5A -> reply 0x7A. When installer_mode is on, the driver then
-// sends 0x5B and waits for 0x7B; if no 0x7B arrives in time, a timeout falls back to
-// the standard session and marks installer mode as declined, so later reconnects skip
-// 0x5B (ConnectHandshake keeps that flag for the life of the boot).
+// lets the line go idle for kInstallerSendGapMs, sends 0x5B and waits for 0x7B; if no
+// 0x7B arrives in time, a timeout falls back to the standard session and marks installer
+// mode as declined, so later reconnects skip 0x5B (ConnectHandshake keeps that flag for
+// the life of the boot).
 // The unit only answers commands, so a reply is valid only while its request is
 // pending: 0x7A after 0x5A, 0x7B after 0x5B. Any other 0x7A/0x7B is stray and is
-// ignored without changing the handshake or connection state.
+// ignored without changing the handshake or connection state. During the idle gap
+// before 0x5B nothing is pending, so both are stray.
 // The poll cycle starts when mark_connected is requested.
 // These functions only DECIDE; ConnectHandshake (below) applies them.
 
@@ -31,6 +33,7 @@ namespace esphome::cn105 {
 enum class HandshakePhase : uint8_t {
     IDLE,             // nothing sent yet, or the link was torn down
     AWAIT_STANDARD,   // 0x5A sent, waiting for 0x7A
+    INSTALLER_GAP,    // 0x7A accepted, 0x5B not written yet (idle gap): no reply expected
     AWAIT_INSTALLER,  // 0x5B sent, waiting for 0x7B
     DONE,             // session established: no handshake reply is expected
 };
@@ -40,6 +43,10 @@ struct HandshakeProtocol {
     static constexpr uint32_t kFirstConnectTimeoutMs = 10000;
     /// Time to wait for the 0x7B reply before falling back ("checkInstallerConnection").
     static constexpr uint32_t kInstallerConnectTimeoutMs = 5000;
+    /// Idle time between the 0x7A reply and the 0x5B write. Same gap, and same reason, as
+    /// RequestScheduler::RESPONSE_GAP_MS (#789): the 0x7A handler runs within microseconds of
+    /// the reply's last byte, and some units miss a request that follows that soon.
+    static constexpr uint32_t kInstallerSendGapMs = 10;
 
     struct Decision {
         bool begin_session = false;             // cancel "checkFirstConnection" and reset cached state
@@ -123,6 +130,7 @@ class ConnectHandshake {
 public:
     static constexpr const char* kFirstConnectTimer = "checkFirstConnection";
     static constexpr const char* kInstallerTimer = "checkInstallerConnection";
+    static constexpr const char* kInstallerSendTimer = "sendInstallerConnection";
 
     explicit ConnectHandshake(HandshakeHooks hooks) : hooks_(std::move(hooks)) {}
     // Timer callbacks capture `this`, so the object must never move or be copied.
@@ -174,12 +182,21 @@ public:
 
 private:
     void reset_connection_() {
+        hooks_.cancel_timeout(kInstallerSendTimer);
         hooks_.cancel_timeout(kInstallerTimer);
         phase_ = HandshakePhase::IDLE;
         installer_session_active_ = false;
     }
 
+    /// 0x7A was accepted: let the line go idle, then write 0x5B (see kInstallerSendGapMs).
+    /// reset_connection_() cancels the timer, so a reconnect during the gap sends nothing.
+    void schedule_installer_() {
+        phase_ = HandshakePhase::INSTALLER_GAP;
+        hooks_.set_timeout(kInstallerSendTimer, HandshakeProtocol::kInstallerSendGapMs, [this]() { send_installer_(); });
+    }
+
     void send_installer_() {
+        if (phase_ != HandshakePhase::INSTALLER_GAP) return;  // stale timer: ignore
         phase_ = HandshakePhase::AWAIT_INSTALLER;
         hooks_.send_installer_connect();
         hooks_.set_timeout(kInstallerTimer, HandshakeProtocol::kInstallerConnectTimeoutMs, [this]() {
@@ -195,7 +212,7 @@ private:
         if (decision.cancel_installer_timeout) hooks_.cancel_timeout(kInstallerTimer);
         if (decision.session_active) installer_session_active_ = true;
         if (decision.decline_installer) installer_declined_ = true;
-        if (decision.send_installer) send_installer_();
+        if (decision.send_installer) schedule_installer_();
         if (decision.mark_connected) {
             phase_ = HandshakePhase::DONE;
             hooks_.mark_connected();

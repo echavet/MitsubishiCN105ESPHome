@@ -36,6 +36,9 @@ using esphome::cn105::HandshakePhase;
 using esphome::cn105::HandshakeProtocol;
 constexpr uint32_t kFirstConnectTimeoutMs = HandshakeProtocol::kFirstConnectTimeoutMs;          // "checkFirstConnection"
 constexpr uint32_t kInstallerConnectTimeoutMs = HandshakeProtocol::kInstallerConnectTimeoutMs;  // "checkInstallerConnection"
+constexpr uint32_t kInstallerSendGapMs = HandshakeProtocol::kInstallerSendGapMs;                // idle gap, 0x7A -> 0x5B
+// 0x7A -> fallback: the 0x7B timeout starts when 0x5B is written, after the idle gap
+constexpr uint32_t kInstallerFallbackMs = kInstallerSendGapMs + kInstallerConnectTimeoutMs;
 
 class HandshakeSim {
 public:
@@ -245,11 +248,12 @@ TEST(ConnectHandshake, Standard_Unsolicited7BIsIgnored) {
 // Installer mode (installer_mode: true) — happy path
 // ════════════════════════════════════════════════════════════════
 
-TEST(ConnectHandshake, Installer_7ATriggers5B_AndDefersConnected) {
+TEST(ConnectHandshake, Installer_7ATriggers5B_AfterIdleGap_AndDefersConnected) {
     HandshakeSim sim(true);
     sim.sendFirstConnectionPacket();  // CONNECT goes out immediately, as in the driver
 
     sim.onFrame(0x7a);
+    sim.advance(kInstallerSendGapMs);
 
     // Upgrade is in flight: 0x5B sent, poll cycle must NOT start yet.
     EXPECT_EQ(sim.sent, (std::vector<uint8_t>{0x5A, 0x5B}));
@@ -258,10 +262,84 @@ TEST(ConnectHandshake, Installer_7ATriggers5B_AndDefersConnected) {
     EXPECT_FALSE(sim.hs.installer_session_active());
 }
 
+// ════════════════════════════════════════════════════════════════
+// Installer mode — idle gap between 0x7A and 0x5B (as for the polls, #789)
+// ════════════════════════════════════════════════════════════════
+
+TEST(ConnectHandshake, Installer_7AHolds5BForIdleGap) {
+    HandshakeSim sim(true);
+    sim.sendFirstConnectionPacket();
+
+    sim.onFrame(0x7a);
+
+    // The 0x7A handler must not write 0x5B itself: the line has to go idle first.
+    EXPECT_EQ(sim.sent, (std::vector<uint8_t>{0x5A}));
+    EXPECT_EQ(sim.hs.phase(), HandshakePhase::INSTALLER_GAP);
+    EXPECT_FALSE(sim.connected());
+
+    sim.advance(kInstallerSendGapMs - 1);
+    EXPECT_EQ(sim.sent, (std::vector<uint8_t>{0x5A}));
+
+    sim.advance(1);
+    EXPECT_EQ(sim.sent, (std::vector<uint8_t>{0x5A, 0x5B}));
+    EXPECT_EQ(sim.hs.phase(), HandshakePhase::AWAIT_INSTALLER);
+}
+
+TEST(ConnectHandshake, Installer_RepliesDuringIdleGap_AreIgnored) {
+    HandshakeSim sim(true);
+    sim.sendFirstConnectionPacket();
+    sim.onFrame(0x7a);
+
+    sim.onFrame(0x7a);  // stray: 0x5A is already answered
+    sim.onFrame(0x7b);  // stray: 0x5B is not written yet
+
+    EXPECT_FALSE(sim.connected());
+    EXPECT_FALSE(sim.hs.installer_session_active());
+    EXPECT_EQ(sim.hs.phase(), HandshakePhase::INSTALLER_GAP);
+    EXPECT_EQ(sim.events, (std::vector<HandshakeEvent>{
+        HandshakeEvent::SESSION_STARTED, HandshakeEvent::UNEXPECTED_STANDARD,
+        HandshakeEvent::UNEXPECTED_INSTALLER}));
+
+    sim.advance(kInstallerSendGapMs);  // the upgrade still goes ahead, once
+    EXPECT_EQ(sim.sent, (std::vector<uint8_t>{0x5A, 0x5B}));
+    sim.onFrame(0x7b);
+    EXPECT_TRUE(sim.connected());
+    EXPECT_TRUE(sim.hs.installer_session_active());
+}
+
+TEST(ConnectHandshake, Installer_ReconnectDuringIdleGap_Cancels5B) {
+    HandshakeSim sim(true);
+    sim.sendFirstConnectionPacket();
+    sim.onFrame(0x7a);
+
+    sim.sendFirstConnectionPacket();  // reconnect before the gap is over
+    sim.advance(kInstallerSendGapMs);
+
+    EXPECT_EQ(sim.sent, (std::vector<uint8_t>{0x5A, 0x5A}));  // no 0x5B for the old attempt
+    EXPECT_EQ(sim.hs.phase(), HandshakePhase::AWAIT_STANDARD);
+    EXPECT_FALSE(sim.connected());
+}
+
+TEST(ConnectHandshake, Installer_DisconnectDuringIdleGap_Cancels5B) {
+    HandshakeSim sim(true);
+    sim.sendFirstConnectionPacket();
+    sim.onFrame(0x7a);
+
+    sim.hs.on_disconnect();
+    sim.advance(60000);
+
+    EXPECT_EQ(sim.sent, (std::vector<uint8_t>{0x5A}));
+    EXPECT_EQ(sim.hs.phase(), HandshakePhase::IDLE);
+    EXPECT_FALSE(sim.connected());
+    EXPECT_FALSE(sim.hs.installer_declined());  // nothing timed out: no decline
+    EXPECT_EQ(sim.reconnects, 0);
+}
+
 TEST(ConnectHandshake, Installer_7BCompletesSession) {
     HandshakeSim sim(true);
     sim.sendFirstConnectionPacket();  // CONNECT goes out immediately, as in the driver
     sim.onFrame(0x7a);
+    sim.advance(kInstallerSendGapMs);
 
     sim.onFrame(0x7b);
 
@@ -288,6 +366,7 @@ TEST(ConnectHandshake, Installer_5AAlwaysPrecedes5B) {
     HandshakeSim sim(true);
     sim.sendFirstConnectionPacket();  // CONNECT goes out immediately, as in the driver
     sim.onFrame(0x7a);
+    sim.advance(kInstallerSendGapMs);
     sim.onFrame(0x7b);
 
     ASSERT_EQ(sim.sent.size(), 2u);
@@ -304,7 +383,8 @@ TEST(ConnectHandshake, Installer_No7B_FallsBackToStandardAfterTimeout) {
     sim.sendFirstConnectionPacket();  // CONNECT goes out immediately, as in the driver
     sim.onFrame(0x7a);
 
-    sim.advance(kInstallerConnectTimeoutMs - 1);
+    // The 5 s window opens when 0x5B is written, not when 0x7A arrives.
+    sim.advance(kInstallerFallbackMs - 1);
     EXPECT_FALSE(sim.connected());
 
     sim.advance(1);
@@ -318,7 +398,7 @@ TEST(ConnectHandshake, Installer_Late7BAfterFallback_IsIgnored) {
     HandshakeSim sim(true);
     sim.sendFirstConnectionPacket();  // CONNECT goes out immediately, as in the driver
     sim.onFrame(0x7a);
-    sim.advance(kInstallerConnectTimeoutMs);
+    sim.advance(kInstallerFallbackMs);
     ASSERT_TRUE(sim.connected());
     ASSERT_EQ(sim.uptime_starts, 1);
 
@@ -333,7 +413,8 @@ TEST(ConnectHandshake, Installer_Late7BAfterFallback_IsIgnored) {
 TEST(ConnectHandshake, Installer_Stray7AWhileAwaiting7B_IsIgnored) {
     HandshakeSim sim(true);
     sim.sendFirstConnectionPacket();  // CONNECT goes out immediately, as in the driver
-    sim.onFrame(0x7a);                // reply to 0x5A -> 0x5B goes out
+    sim.onFrame(0x7a);                // reply to 0x5A -> 0x5B goes out after the idle gap
+    sim.advance(kInstallerSendGapMs);
 
     sim.onFrame(0x7a);                // stray: only 0x7B answers 0x5B
 
@@ -356,7 +437,7 @@ TEST(ConnectHandshake, Installer_Stray7AWhileAwaiting7B_TimeoutStillFallsBack) {
     sim.advance(1000);
     sim.onFrame(0x7a);                // stray: does not cut the upgrade window short
 
-    sim.advance(kInstallerConnectTimeoutMs - 1000 - 1);
+    sim.advance(kInstallerFallbackMs - 1000 - 1);
     EXPECT_FALSE(sim.connected());
 
     sim.advance(1);
@@ -371,7 +452,10 @@ TEST(ConnectHandshake, Unsolicited7AWhileConnected_IsIgnored) {
         HandshakeSim sim(installer_mode);
         sim.sendFirstConnectionPacket();  // CONNECT goes out immediately, as in the driver
         sim.onFrame(0x7a);
-        if (installer_mode) sim.onFrame(0x7b);
+        if (installer_mode) {
+            sim.advance(kInstallerSendGapMs);
+            sim.onFrame(0x7b);
+        }
         ASSERT_TRUE(sim.connected());
         const auto sent_before = sim.sent;
 
@@ -387,7 +471,7 @@ TEST(ConnectHandshake, Installer_TimeoutFallback_SkipsInstallerOnReconnect) {
     HandshakeSim sim(true);
     sim.sendFirstConnectionPacket();  // CONNECT goes out immediately, as in the driver
     sim.onFrame(0x7a);
-    sim.advance(kInstallerConnectTimeoutMs);  // no 0x7B: fall back
+    sim.advance(kInstallerFallbackMs);  // no 0x7B: fall back
     ASSERT_TRUE(sim.connected());
 
     sim.sendFirstConnectionPacket();  // reconnect (e.g. reconnectUART())
@@ -402,7 +486,7 @@ TEST(ConnectHandshake, Installer_Late7BAfterFallback_StillSkipsInstallerOnReconn
     HandshakeSim sim(true);
     sim.sendFirstConnectionPacket();  // CONNECT goes out immediately, as in the driver
     sim.onFrame(0x7a);
-    sim.advance(kInstallerConnectTimeoutMs);
+    sim.advance(kInstallerFallbackMs);
     sim.onFrame(0x7b);  // stray: does not lift the decline
 
     sim.sendFirstConnectionPacket();
@@ -459,9 +543,9 @@ TEST(ConnectHandshake, No7A_KeepsRetryingEveryTimeout) {
 }
 
 TEST(ConnectHandshake, ReconnectDuringUpgradeWindow_CancelsStaleInstallerTimeout) {
-    constexpr uint32_t kUpgradeAt = 1000;    // 0x7A arrives, 0x5B goes out
+    constexpr uint32_t kUpgradeAt = 1000;    // 0x7A arrives, 0x5B goes out one idle gap later
     constexpr uint32_t kReconnectAt = 3000;  // fresh handshake starts
-    constexpr uint32_t kOldDeadline = kUpgradeAt + kInstallerConnectTimeoutMs;
+    constexpr uint32_t kOldDeadline = kUpgradeAt + kInstallerFallbackMs;
     constexpr uint32_t kNewDeadline = kReconnectAt + kFirstConnectTimeoutMs;
     constexpr uint32_t kCheckAt = kOldDeadline + 1000;
     static_assert(kCheckAt > kOldDeadline && kCheckAt < kNewDeadline,
@@ -485,7 +569,8 @@ TEST(ConnectHandshake, ReconnectWhileSending5B_RestartsHandshakeCleanly) {
     HandshakeSim sim(true);
     sim.fail_installer_write_once = true;
     sim.sendFirstConnectionPacket();
-    sim.onFrame(0x7a);  // 0x5B write fails -> reconnectUART() -> 0x5A resent
+    sim.onFrame(0x7a);
+    sim.advance(kInstallerSendGapMs);  // 0x5B write fails -> reconnectUART() -> 0x5A resent
 
     EXPECT_EQ(sim.sent, (std::vector<uint8_t>{0x5A, 0x5B, 0x5A}));
     EXPECT_EQ(sim.hs.phase(), HandshakePhase::AWAIT_STANDARD);
@@ -495,6 +580,7 @@ TEST(ConnectHandshake, ReconnectWhileSending5B_RestartsHandshakeCleanly) {
     EXPECT_FALSE(sim.hs.installer_declined());
 
     sim.onFrame(0x7a);  // reply to the new 0x5A
+    sim.advance(kInstallerSendGapMs);
     sim.onFrame(0x7b);
     EXPECT_TRUE(sim.connected());
     EXPECT_TRUE(sim.hs.installer_session_active());
@@ -507,6 +593,7 @@ TEST(ConnectHandshake, ReconnectResetsInstallerFlags) {
     HandshakeSim sim(true);
     sim.sendFirstConnectionPacket();  // CONNECT goes out immediately, as in the driver
     sim.onFrame(0x7a);
+    sim.advance(kInstallerSendGapMs);
     sim.onFrame(0x7b);
     ASSERT_TRUE(sim.hs.installer_session_active());
 
@@ -521,10 +608,12 @@ TEST(ConnectHandshake, FullInstallerSessionCanBeRepeatedAfterReconnect) {
     HandshakeSim sim(true);
     sim.sendFirstConnectionPacket();  // CONNECT goes out immediately, as in the driver
     sim.onFrame(0x7a);
+    sim.advance(kInstallerSendGapMs);
     sim.onFrame(0x7b);
 
     sim.sendFirstConnectionPacket();
     sim.onFrame(0x7a);
+    sim.advance(kInstallerSendGapMs);
     EXPECT_FALSE(sim.connected());  // waits for 0x7B again
     sim.onFrame(0x7b);
 
@@ -552,6 +641,7 @@ TEST(ConnectHandshakeEvents, Installer_HappyPath) {
     HandshakeSim sim(true);
     sim.sendFirstConnectionPacket();
     sim.onFrame(0x7a);
+    sim.advance(kInstallerSendGapMs);
     sim.onFrame(0x7b);
 
     EXPECT_EQ(sim.events, (std::vector<HandshakeEvent>{
@@ -562,7 +652,7 @@ TEST(ConnectHandshakeEvents, Installer_Timeout) {
     HandshakeSim sim(true);
     sim.sendFirstConnectionPacket();
     sim.onFrame(0x7a);
-    sim.advance(kInstallerConnectTimeoutMs);
+    sim.advance(kInstallerFallbackMs);
 
     EXPECT_EQ(sim.events, (std::vector<HandshakeEvent>{
         HandshakeEvent::SESSION_STARTED, HandshakeEvent::INSTALLER_TIMEOUT}));
@@ -573,7 +663,7 @@ TEST(ConnectHandshakeEvents, Installer_TimeoutThenSkippedOnReconnect) {
     HandshakeSim sim(true);
     sim.sendFirstConnectionPacket();
     sim.onFrame(0x7a);
-    sim.advance(kInstallerConnectTimeoutMs);
+    sim.advance(kInstallerFallbackMs);
     sim.sendFirstConnectionPacket();
     sim.onFrame(0x7a);
 
@@ -599,7 +689,7 @@ TEST(ConnectHandshakeEvents, Installer_StrayRepliesAreReported) {
     sim.sendFirstConnectionPacket();
     sim.onFrame(0x7a);
     sim.onFrame(0x7a);  // stray while waiting for 0x7B
-    sim.advance(kInstallerConnectTimeoutMs);
+    sim.advance(kInstallerFallbackMs);
     sim.onFrame(0x7b);  // late: after the fallback
 
     EXPECT_EQ(sim.events, (std::vector<HandshakeEvent>{
@@ -610,7 +700,8 @@ TEST(ConnectHandshakeEvents, Installer_StrayRepliesAreReported) {
 TEST(ConnectHandshake, DisconnectCancelsBothTimers) {
     HandshakeSim sim(true);
     sim.sendFirstConnectionPacket();
-    sim.onFrame(0x7a);  // installer timer armed, first timer cancelled
+    sim.onFrame(0x7a);
+    sim.advance(kInstallerSendGapMs);  // 0x5B sent: installer timer armed, first timer cancelled
     sim.hs.on_disconnect();
     sim.sendFirstConnectionPacket();  // re-arms the first timer only
     sim.hs.on_disconnect();           // e.g. UART torn down before any reply
@@ -626,7 +717,7 @@ TEST(ConnectHandshake, DisconnectKeepsInstallerDeclined) {
     HandshakeSim sim(true);
     sim.sendFirstConnectionPacket();
     sim.onFrame(0x7a);
-    sim.advance(kInstallerConnectTimeoutMs);
+    sim.advance(kInstallerFallbackMs);
     ASSERT_TRUE(sim.hs.installer_declined());
 
     sim.hs.on_disconnect();
@@ -640,7 +731,8 @@ TEST(ConnectHandshake, DisconnectKeepsInstallerDeclined) {
 
 namespace {
 constexpr HandshakePhase kAllPhases[] = {HandshakePhase::IDLE, HandshakePhase::AWAIT_STANDARD,
-                                         HandshakePhase::AWAIT_INSTALLER, HandshakePhase::DONE};
+                                         HandshakePhase::INSTALLER_GAP, HandshakePhase::AWAIT_INSTALLER,
+                                         HandshakePhase::DONE};
 
 void ExpectNoAction(const HandshakeProtocol::Decision& d) {
     EXPECT_FALSE(d.begin_session);
@@ -738,4 +830,5 @@ TEST(HandshakeDecision, FirstConnectTimeout_NotAwaiting7A_IsIgnored) {
 TEST(HandshakeDecision, TimeoutConstants) {
     EXPECT_EQ(HandshakeProtocol::kFirstConnectTimeoutMs, 10000u);
     EXPECT_EQ(HandshakeProtocol::kInstallerConnectTimeoutMs, 5000u);
+    EXPECT_EQ(HandshakeProtocol::kInstallerSendGapMs, 10u);
 }

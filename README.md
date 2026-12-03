@@ -248,7 +248,16 @@ The `remote_temperature_timeout` setting allows the unit to revert back to the i
 
 Recommended: start with `10s` and increase (e.g., `30s`) if you still miss early logs. A safety fallback starts anyway after 120s.
 
-`installer_mode` enables an extended CN105 connection handshake (CONNECT command `0x5B`) after a successful standard handshake (`0x5A`). Some indoor units (notably some ducted SEZ variants) may require this to unlock installer/service privileges so that Function Settings (ISU / `hardware_settings`) return real values instead of `0`. If the unit does not answer `0x5B` with `0x7B` within 5 s, the component stays on the standard session and skips `0x5B` on later reconnects until the next reboot. Handshake replies that do not answer the pending CONNECT (a `0x7A` after `0x5B`, a late `0x7B`, any reply once connected) are logged and ignored. Default is `false` for maximum compatibility.
+`installer_mode` enables an extended CN105 connection handshake (CONNECT command `0x5B`) **after** a successful standard handshake (`0x5A`). Some indoor units (notably some ducted SEZ variants) may require this to unlock installer/service privileges so that Function Settings (ISU / `hardware_settings`) return real values instead of `0`. Default is `false` for maximum compatibility. The sequence is:
+
+1. The component sends `0x5A` and waits for `0x7A`, exactly as without `installer_mode`.
+2. After `0x7A`, it lets the line go idle for 10 ms (the same gap as between poll requests), then sends `0x5B` and waits for `0x7B`. The poll cycle starts only once `0x7B` has arrived.
+3. If the unit does not answer `0x5B` with `0x7B` within 5 s, the component keeps the standard session it already has (no reconnect) and skips `0x5B` on later reconnects until the next reboot.
+
+Handshake replies that do not answer the pending CONNECT (a `0x7A` after `0x5B`, a `0x7B` before `0x5B` is sent or after the fallback, any reply once connected) are logged and ignored. The option is ignored for protocol profiles that do not support the installer handshake.
+
+> [!NOTE]
+> **Behaviour change for existing `installer_mode` users.** Earlier versions sent `0x5B` *instead of* `0x5A`, and went back to `0x5A` if the unit did not answer within 10 s. The component now always sends `0x5A` first and uses `0x5B` only as an upgrade, with a 5 s fallback. A unit that ignores `0x5B` therefore ends up on a working standard session without a reconnect. It is not yet documented which units need `0x5B` to follow `0x5A` rather than replace it. If `installer_mode` worked for you before and no longer does, please open an issue with your model and the `CN105_CONN` logs (set `CN105_CONN: DEBUG`).
 
 `fahrenheit_compatibility` improves compatibility with HomeAssistant installations using Fahrenheit units. Mitsubishi uses a custom lookup table to convert F to C which doesn't correspond to the actual math in all cases. This can result in external thermostats and HomeAssistant "disagreeing" on what the current setpoint is. Setting this value to `standard` (or `alt` for alternative conversion tables) forces the component to use the same lookup tables, resulting in more consistent display of setpoints. For MSZ-A24NA and similar units, use `msz_a24na` to use the MSZ-A24NA Fahrenheit-to-Celsius table. Recommended for Fahrenheit users. (See https://github.com/MitsubishiCN105ESPHome/MitsubishiCN105ESPHome/pull/298.)
 
