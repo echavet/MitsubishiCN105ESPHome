@@ -205,10 +205,13 @@ void CN105Climate::publishWantedRunStatesStateToHA() {
 
 void CN105Climate::sendWantedSettingsDelegate() {
     // Too old to still reflect what the user wants (link was down for a while): drop it.
+    // The age is counted from the end of the debounce: checkPendingWantedSettings() only sends
+    // after debounce_delay_, so a long debounce must not count as time spent queued.
     // The next poll resyncs the UI because currentSettings is reset on every new session.
     if (cn105_protocol::is_wanted_settings_expired(static_cast<uint32_t>(this->wantedSettings.lastChange),
-                                                   CUSTOM_MILLIS, WANTED_SETTINGS_MAX_AGE_MS)) {
-        ESP_LOGW(TAG, "Dropping wantedSettings queued for more than %u ms", (unsigned) WANTED_SETTINGS_MAX_AGE_MS);
+                                                   CUSTOM_MILLIS, WANTED_SETTINGS_MAX_AGE_MS + this->debounce_delay_)) {
+        ESP_LOGW(TAG, "Dropping wantedSettings queued for more than %u ms (+ %u ms debounce)",
+                 (unsigned) WANTED_SETTINGS_MAX_AGE_MS, (unsigned) this->debounce_delay_);
         this->wantedSettings.resetSettings();
         this->bus_gate_.release();     // sendWantedSettings() claimed it before calling us
         this->publish_state();
