@@ -164,10 +164,6 @@ protected:
         carries = HeatPumpProtocol::carries_temperature(data, false, encoding_b_latched);
         if (manages() && HeatPumpProtocol::heat_cool_released(controller, report, carries, now, poll_ms))
             release(report);
-        if (queued && !controller.queued()) {
-            HeatPumpProtocol::cancel_heat_cool(wanted);
-            queued = false;
-        }
         if (report != current) apply_received_settings(report);
     }
 
@@ -455,20 +451,20 @@ TEST_F(HeatCoolRemoteTest, SettingsReplyCarriesItsOwnSetpointOrNone) {
     EXPECT_TRUE(HeatPumpProtocol::carries_temperature(data, true, false));
 }
 
-TEST_F(HeatCoolRemoteTest, DroppedAutomaticCommandIsRepeated) {
+TEST_F(HeatCoolRemoteTest, DroppedAutomaticCommandLeavesTheReportedStateAlone) {
     room = 20.5f;
     head.deaf = 1;
     run(40);
-    EXPECT_EQ(packets, 2);
-    expect_head("ON", "HEAT", 21);
-    EXPECT_EQ(mode, CLIMATE_MODE_HEAT_COOL);
+    EXPECT_EQ(packets, 1);
+    expect_head("ON", "AUTO", 22);
+    EXPECT_EQ(mode, CLIMATE_MODE_AUTO);
 }
 
-TEST_F(HeatCoolRemoteTest, HeadThatIgnoresTheCommandGetsItThreeTimesAndIsThenFollowed) {
+TEST_F(HeatCoolRemoteTest, HeadThatIgnoresTheCommandIsFollowed) {
     room = 20.5f;
     head.deaf = 100;
     run(300);
-    EXPECT_EQ(packets, 3);
+    EXPECT_EQ(packets, 1);
     expect_packet(kMode | kTemperature, 0x01, 21);
     expect_head("ON", "AUTO", 22);
     EXPECT_EQ(mode, CLIMATE_MODE_AUTO);
@@ -770,28 +766,23 @@ TEST_F(HeatCoolRemoteTest, HeatCoolSelectedOverAKnownModeYieldsToARemoteChoice) 
     expect_head("ON", "HEAT", 20);
 }
 
-TEST_F(HeatCoolRemoteTest, ReconnectWithTheRepeatOfAHomeAssistantRequestQueuedDoesNotStall) {
+TEST_F(HeatCoolRemoteTest, UnconfirmedHomeAssistantBandEditYieldsAtDeadline) {
     head.deaf = 1;
     edit_band(20, 23);
     ASSERT_TRUE(send());
-    expect_packet(kMode | kTemperature, 0x08, 21.5f);
-    for (int i = 0; i < 6 && !queued; ++i) poll();
-    ASSERT_TRUE(queued);  // the repeat waits to be written
-    reconnect();
-    EXPECT_FALSE(send());
-    run(4);
-    EXPECT_EQ(mode, CLIMATE_MODE_HEAT_COOL);
-    expect_head("ON", "AUTO", 21.5f);
-    EXPECT_EQ(packets, 2);
+    run(20);
+    EXPECT_EQ(mode, CLIMATE_MODE_AUTO);
+    expect_head("ON", "AUTO", 22);
+    EXPECT_EQ(packets, 1);
 }
 
-TEST_F(HeatCoolRemoteTest, LateConfirmationDropsTheQueuedRepeat) {
+TEST_F(HeatCoolRemoteTest, LateConfirmationBeforeDeadlineKeepsControl) {
     poll("AUTO_HEAT");
     head.deaf = 1;
     ASSERT_TRUE(send());
     expect_packet(kMode | kTemperature, 0x08, 21);
-    for (int i = 0; i < 6 && !queued; ++i) poll("AUTO_HEAT");
-    ASSERT_TRUE(queued);
+    for (int i = 0; i < 3; ++i) poll("AUTO_HEAT");
+    ASSERT_FALSE(queued);
     head.temperature = 21;  // the head shows the setpoint after all
     poll("AUTO_HEAT");
     EXPECT_FALSE(send());
@@ -837,21 +828,16 @@ TEST_F(HeatCoolRemoteTest, SwitchOnThatShowsThePowerBeforeTheModeKeepsBandContro
     EXPECT_EQ(mode, CLIMATE_MODE_COOL);
 }
 
-TEST_F(HeatCoolRemoteTest, HalfAppliedReplyKeepsTheQueuedRepeat) {
+TEST_F(HeatCoolRemoteTest, HybridReplyLeavesTheHeadInCharge) {
     room = 20.5f;
     poll();
     head.deaf = 1;
     ASSERT_TRUE(send());
-    for (int i = 0; i < 6 && !queued; ++i) poll();
-    ASSERT_TRUE(queued);
-    head.mode = "HEAT";  // the mode after all, the setpoint not yet
-    poll();
-    EXPECT_EQ(mode, CLIMATE_MODE_HEAT_COOL);
-    ASSERT_TRUE(send());
-    expect_packet(kMode | kTemperature, 0x01, 21);
-    run(3);
-    EXPECT_EQ(mode, CLIMATE_MODE_HEAT_COOL);
-    expect_head("ON", "HEAT", 21);
+    head.mode = "HEAT";
+    run(20);
+    EXPECT_EQ(mode, CLIMATE_MODE_HEAT);
+    expect_head("ON", "HEAT", 22);
+    EXPECT_EQ(packets, 1);
 }
 
 TEST_F(HeatCoolRemoteTest, ReadbackOfAWrittenSetpointFollowsTheEncoder) {

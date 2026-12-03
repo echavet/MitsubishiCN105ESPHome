@@ -47,8 +47,7 @@ struct HeatPumpProtocol {
             wanted.hasChanged = false;
     }
     // A reply that shows the head off was not caused by a command that has not been
-    // written. What a running head shows is judged by HeatCoolController::settings_report():
-    // dropping a queued repeat here as well would leave its request without an end.
+    // written. What a running head shows is judged by HeatCoolController::settings_report().
     static bool supersedes_queued_heat_cool(const heatpumpSettings& settings) {
         return settings.power != nullptr && std::strcmp(settings.power, "ON") != 0;
     }

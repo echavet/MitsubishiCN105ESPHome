@@ -70,3 +70,15 @@ add_executable(cn105_legacy_action_tests test_climate_action.cpp)
 target_compile_definitions(cn105_legacy_action_tests PRIVATE "ESPHOME_VERSION_CODE=VERSION_CODE(2026,2,0)")
 target_link_libraries(cn105_legacy_action_tests GTest::gtest_main)
 gtest_discover_tests(cn105_legacy_action_tests TEST_PREFIX "LegacyESPHome.")
+
+# Compile the production translation unit with a host stand-in for its adjacent cn105.h.
+# configure_file tracks edits to the original and stages it verbatim in the build tree.
+configure_file("${CN105_SRC_DIR}/heatpump_profile.cpp" heatpump_profile.cpp COPYONLY)
+add_executable(cn105_heatpump_profile_tests
+    "${CMAKE_CURRENT_BINARY_DIR}/heatpump_profile.cpp"
+    "${CN105_SRC_DIR}/heatpump_functions_protocol.cpp"
+    test_heatpump_profile.cpp
+)
+target_include_directories(cn105_heatpump_profile_tests BEFORE PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/profile_mocks")
+target_link_libraries(cn105_heatpump_profile_tests GTest::gtest_main)
+gtest_discover_tests(cn105_heatpump_profile_tests)

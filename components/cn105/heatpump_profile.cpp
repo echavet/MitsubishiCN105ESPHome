@@ -177,11 +177,6 @@ void HeatPumpProfile::decode_settings() {
         HeatPumpProtocol::heat_cool_released(heat_cool_, receivedSettings, carries_temperature, CUSTOM_MILLIS,
                                              hp_.get_update_interval());
     if (released) this->releaseHeatCool(receivedSettings);
-    if (heat_cool_queued_ && !heat_cool_.queued()) {
-        // The reply shows the request after all. Its repeat has nothing left to do.
-        HeatPumpProtocol::cancel_heat_cool(hp_.wantedSettings);
-        heat_cool_queued_ = false;
-    }
     hp_.heatpumpUpdate(receivedSettings);
     if (released) {
         this->update_action();
@@ -1083,6 +1078,7 @@ void HeatPumpProfile::releaseHeatCool(const heatpumpSettings& settings) {
     if (heat_cool_queued_) HeatPumpProtocol::cancel_heat_cool(hp_.wantedSettings);
     heat_cool_queued_ = false;
     heat_cool_request_queued_ = false;
+    hp_.wantedSettings.last_user_temperature_ms = 0;  // Accept the remote setpoint immediately.
     hp_.mode = HeatPumpProtocol::released_mode(settings.power, settings.mode);
     heat_cool_ = {};
     // Otherwise restore_setpoints would bring HEAT_COOL back after a reboot.
