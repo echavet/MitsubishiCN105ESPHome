@@ -173,9 +173,14 @@ void HeatPumpProfile::decode_settings() {
     // --- AIRFLOW CONTROL END
 
     // Only a reply whose power and mode bytes were read can tell who set the head.
-    const bool released = this->managesHeatCool() && power_opt && mode_opt &&
-        HeatPumpProtocol::heat_cool_released(heat_cool_, receivedSettings, carries_temperature, CUSTOM_MILLIS,
-                                             hp_.get_update_interval());
+    const bool judged = this->managesHeatCool() && power_opt && mode_opt;
+    const bool released = judged &&
+        (HeatPumpProtocol::heat_cool_released(heat_cool_, receivedSettings, carries_temperature, CUSTOM_MILLIS,
+                                              hp_.get_update_interval()) ||
+         HeatPumpProtocol::heat_cool_taken_over(heat_cool_, receivedSettings, carries_temperature,
+                                                hp_.getTargetTemperatureLow(), hp_.getTargetTemperatureHigh(),
+                                                this->use_temperature_encoding_b_,
+                                                hp_.use_msz_a24na_setpoint_table_));
     if (released) this->releaseHeatCool(receivedSettings);
     hp_.heatpumpUpdate(receivedSettings);
     if (released) {
@@ -401,8 +406,10 @@ void HeatPumpProfile::reconcile_power_mode(heatpumpSettings& settings, bool upda
         // The remote switched the head off, or to DRY or FAN. Otherwise restore_setpoints
         // would bring HEAT_COOL back after a reboot.
         this->save_setpoints();
-    } else if (managed && settings.mode != nullptr && settings.power != nullptr && strcmp(settings.power, "ON") == 0) {
-        heat_cool_.adopt(settings.mode, settings_carry_temperature_ ? settings.temperature : NAN, CUSTOM_MILLIS);
+    } else if (managed && settings_carry_temperature_ && settings.mode != nullptr && settings.power != nullptr &&
+               strcmp(settings.power, "ON") == 0) {
+        // decode_settings() has checked that band control could have set this itself.
+        heat_cool_.adopt(settings.mode, settings.temperature, CUSTOM_MILLIS);
     }
 }
 

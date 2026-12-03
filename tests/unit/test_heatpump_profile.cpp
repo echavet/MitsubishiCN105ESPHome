@@ -87,6 +87,11 @@ protected:
         ASSERT_EQ(target, 21);
         writes.clear();
     }
+    // CN105Climate::handleConnectionSuccess
+    void reconnect() {
+        hp.currentSettings.resetSettings();
+        hp.profile.reset();
+    }
     // A boot with restore_setpoints and a HEAT_COOL band saved before it.
     void restore(float low, float high) {
         hp.restore_setpoints_ = true;
@@ -94,6 +99,26 @@ protected:
         global_preferences->make_preference<decltype(record)>(1 ^ 0x53504E54UL).save(&record);
         hp.profile.restore_setpoints();
         hp.profile.reset();
+    }
+    void expect_followed(uint8_t remote_mode, float remote_target, ClimateMode expected_mode) {
+        mode = remote_mode;
+        target = remote_target;
+        polls(15);
+        EXPECT_TRUE(writes.empty());
+        EXPECT_EQ(hp.mode, expected_mode);
+        EXPECT_EQ(mode, remote_mode);
+        EXPECT_EQ(target, remote_target);
+    }
+    void expect_resumed() {
+        polls(5);
+        EXPECT_TRUE(writes.empty());
+        EXPECT_EQ(hp.mode, CLIMATE_MODE_HEAT_COOL);
+        room = 25;
+        polls(5);
+        ASSERT_EQ(writes.size(), 1U);
+        EXPECT_EQ(writes.front()[6], 0x06);
+        EXPECT_EQ(mode, 3);
+        EXPECT_EQ(target, 23);
     }
     void queue_cool() {
         room = 25;
@@ -137,6 +162,58 @@ TEST_F(BandProfile, UnchangedPreWritePairCannotAuthorizeARetry) {
     polls(90);
     EXPECT_EQ(hp.mode, CLIMATE_MODE_AUTO);
     EXPECT_EQ(writes.size(), 1U);
+    EXPECT_EQ(mode, 8);
+    EXPECT_EQ(target, 21);
+}
+
+// Band control continues after a link drop or a reboot only from a mode and setpoint
+// it could have set itself. The remote may have been used in the meantime.
+TEST_F(BandProfile, ReconnectFollowsTheModeTheRemoteChoseDuringTheDrop) {
+    establish();
+    reconnect();
+    expect_followed(1, 20, CLIMATE_MODE_HEAT);
+}
+
+TEST_F(BandProfile, ReconnectFollowsTheSetpointTheRemoteChoseDuringTheDrop) {
+    establish();
+    reconnect();
+    expect_followed(8, 25, CLIMATE_MODE_AUTO);
+}
+
+TEST_F(BandProfile, ReconnectResumesOnTheStateBandControlLeft) {
+    establish();
+    reconnect();
+    expect_resumed();
+}
+
+TEST_F(BandProfile, ReconnectResumesWhenACommandOfThePreviousSessionWasLost) {
+    establish();
+    queue_cool();
+    send(false);
+    ASSERT_EQ(writes.size(), 1U);
+    writes.clear();
+    reconnect();
+    room = 22;
+    expect_resumed();
+}
+
+TEST_F(BandProfile, RestoredBandFollowsWhatTheRemoteChoseDuringTheReboot) {
+    restore(21, 23);
+    expect_followed(1, 20, CLIMATE_MODE_HEAT);
+}
+
+TEST_F(BandProfile, RestoredBandResumesOnTheStateBandControlLeft) {
+    restore(21, 23);
+    expect_resumed();
+}
+
+TEST_F(BandProfile, RestoredBandResumesFromAutoAtTheMidpoint) {
+    restore(21, 23);
+    target = 22;
+    polls(5);
+    EXPECT_EQ(hp.mode, CLIMATE_MODE_HEAT_COOL);
+    ASSERT_EQ(writes.size(), 1U);  // AUTO is heating: the low edge
+    EXPECT_EQ(writes.front()[6], 0x06);
     EXPECT_EQ(mode, 8);
     EXPECT_EQ(target, 21);
 }

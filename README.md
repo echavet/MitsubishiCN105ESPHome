@@ -389,8 +389,11 @@ applies to commands chosen in Home Assistant.
 Band control sees the remote only in the settings replies. A change made with the
 remote between the last settings reply before one of these commands and the reply
 that confirms the command can be overwritten by it. After a reboot with
-`restore_setpoints`, or a reconnect, band control continues from the mode and setpoint
-the head then reports and cannot tell whether the remote chose them in the meantime.
+`restore_setpoints`, or a reconnect, band control continues only from a mode and
+setpoint it could have set for the band: AUTO at an edge or the midpoint, HEAT at the
+low edge, COOL at the high edge. Anything else was chosen with the remote in the
+meantime and is kept, as above. A remote choice that happens to be one of those
+cannot be told apart.
 
 #### Lossnay example
 

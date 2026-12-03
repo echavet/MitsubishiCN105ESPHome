@@ -626,4 +626,54 @@ TEST_F(HeatCoolControllerTest, ReadbackUsesTheSetpointTheHeadCanReport) {
     EXPECT_FLOAT_EQ(HeatPumpProtocol::readback_temperature(9, false, false), 16);
 }
 
+TEST(HeatCoolAdoptionTest, OnlyAStateBandControlCouldHaveSetIsItsOwn) {
+    const auto own = [](const char *mode, float target, float low = 21, float high = 24) {
+        return HeatCoolController::could_have_set(mode, target, low, high, [](float setpoint) {
+            return HeatPumpProtocol::readback_temperature(setpoint, true, false);
+        });
+    };
+    EXPECT_TRUE(own("AUTO", 21));
+    EXPECT_TRUE(own("AUTO", 22.5f));  // the midpoint, before a direction is known
+    EXPECT_TRUE(own("AUTO", 24));
+    EXPECT_TRUE(own("HEAT", 21));
+    EXPECT_TRUE(own("COOL", 24));
+    EXPECT_FALSE(own("AUTO", 23));
+    EXPECT_FALSE(own("HEAT", 24));
+    EXPECT_FALSE(own("HEAT", 20));
+    EXPECT_FALSE(own("COOL", 21));
+    EXPECT_FALSE(own("DRY", 24));
+    EXPECT_FALSE(own(nullptr, 21));
+    EXPECT_FALSE(own("AUTO", 21, 24, 21));  // crossed edges are never acted on
+    EXPECT_FALSE(own("AUTO", 21, NAN, 24));
+    // A whole-degree head reports the edges and the midpoint cut to whole degrees.
+    EXPECT_TRUE(HeatCoolController::could_have_set("AUTO", 22, 21, 24, [](float setpoint) {
+        return HeatPumpProtocol::readback_temperature(setpoint, false, false);
+    }));
+}
+
+TEST(HeatCoolAdoptionTest, OnlyARunningHeadInADriveModeWithASetpointIsJudged) {
+    HeatCoolController fresh;
+    heatpumpSettings report;
+    report.power = "ON";
+    report.mode = "HEAT";
+    report.temperature = 20;
+    const auto taken_over = [&](const HeatCoolController &controller, bool carries = true) {
+        return HeatPumpProtocol::heat_cool_taken_over(controller, report, carries, 21, 24, true, false);
+    };
+    EXPECT_TRUE(taken_over(fresh));
+    EXPECT_FALSE(taken_over(fresh, false));  // waits for a reply with a setpoint
+    report.temperature = 21;
+    EXPECT_FALSE(taken_over(fresh));
+    report.temperature = 20;
+    report.mode = "DRY";  // left to the mode resolver
+    EXPECT_FALSE(taken_over(fresh));
+    report.mode = "HEAT";
+    report.power = "OFF";
+    EXPECT_FALSE(taken_over(fresh));
+    report.power = "ON";
+    HeatCoolController running;
+    running.adopt("AUTO", 21, 0);  // a session that has the head already judges by its readback
+    EXPECT_FALSE(taken_over(running));
+}
+
 }  // namespace

@@ -133,8 +133,8 @@ protected:
             const bool managed = manages();
             mode = HeatPumpProtocol::reconcile_power_mode(report, current, mode, true, true);
             if (managed && !manages()) saved_mode = mode;
-            else if (managed && std::strcmp(report.power, "ON") == 0)
-                controller.adopt(report.mode, carries ? report.temperature : NAN, now);
+            else if (managed && carries && std::strcmp(report.power, "ON") == 0)
+                controller.adopt(report.mode, report.temperature, now);
         }
         reevaluate(false);
         if (wanted.vane == nullptr &&
@@ -162,7 +162,10 @@ protected:
             HeatPumpProtocol::decode_temperature(data, current.temperature, false, encoding_b, encoding_b_latched);
         if (!half_degrees_known && encoding_b_latched) controller.precision_changed();
         carries = HeatPumpProtocol::carries_temperature(data, false, encoding_b_latched);
-        if (manages() && HeatPumpProtocol::heat_cool_released(controller, report, carries, now, poll_ms))
+        if (manages() &&
+            (HeatPumpProtocol::heat_cool_released(controller, report, carries, now, poll_ms) ||
+             HeatPumpProtocol::heat_cool_taken_over(controller, report, carries, band.low, band.high, encoding_b,
+                                                    false)))
             release(report);
         if (report != current) apply_received_settings(report);
     }

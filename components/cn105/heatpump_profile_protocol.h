@@ -85,6 +85,24 @@ struct HeatPumpProtocol {
         return controller.settings_report(received.mode, carries_temperature ? received.temperature : NAN, now,
                                           poll_ms) == cn105_protocol::HeatCoolReadback::FOREIGN;
     }
+    // The first settings replies of a session, after a reboot with restore_setpoints or
+    // a reconnect, before band control has taken the head over again. True when the
+    // head runs a mode and setpoint band control would not have set for this band: the
+    // remote chose them in the meantime. DRY, FAN and OFF leave HEAT_COOL through the
+    // mode resolver, and a reply without a setpoint is neither taken over nor followed.
+    static bool heat_cool_taken_over(const cn105_protocol::HeatCoolController& controller,
+                                     const heatpumpSettings& received, bool carries_temperature, float low,
+                                     float high, bool encoding_b, bool special_table) {
+        if (controller.drive() != cn105_protocol::HeatCoolDrive::NONE || !carries_temperature) return false;
+        if (received.power == nullptr || received.mode == nullptr || std::strcmp(received.power, "ON") != 0)
+            return false;
+        if (std::strcmp(received.mode, "AUTO") != 0 && std::strcmp(received.mode, "HEAT") != 0 &&
+            std::strcmp(received.mode, "COOL") != 0) return false;
+        return !cn105_protocol::HeatCoolController::could_have_set(
+            received.mode, received.temperature, low, high, [encoding_b, special_table](float setpoint) {
+                return readback_temperature(setpoint, encoding_b, special_table);
+            });
+    }
     // The climate mode once the remote has taken a head out of HEAT_COOL band control.
     static climate::ClimateMode released_mode(const char* power, const char* reported) {
         return resolve_mode(power, reported, climate::CLIMATE_MODE_AUTO, false);

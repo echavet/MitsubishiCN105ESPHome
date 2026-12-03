@@ -164,7 +164,24 @@ class HeatCoolController {
         seen_target_ = target;
     }
 
-    /// Takes over the drive a head already runs, after a reboot or a reconnect.
+    /// Whether band control could have set this mode and setpoint for the band: AUTO at
+    /// an edge or the midpoint, HEAT at the low edge, COOL at the high edge. After a
+    /// reboot or a reconnect nothing else tells its own state from one chosen with the
+    /// remote in the meantime.
+    /// @param quantize  the setpoint the head reports back for a requested one
+    template <typename Quantize>
+    static bool could_have_set(const char *mode, float target, float low, float high, Quantize quantize) {
+        if (mode == nullptr || !std::isfinite(low) || !std::isfinite(high) || low > high) return false;
+        const bool at_low = target == quantize(low);
+        const bool at_high = target == quantize(high);
+        if (std::strcmp(mode, "HEAT") == 0) return at_low;
+        if (std::strcmp(mode, "COOL") == 0) return at_high;
+        if (std::strcmp(mode, "AUTO") != 0) return false;
+        return at_low || at_high || target == quantize(heat_cool_auto_setpoint(low, high, AutoDirection::UNKNOWN));
+    }
+
+    /// Takes over the drive a head already runs, after a reboot or a reconnect. The
+    /// caller has checked it with could_have_set().
     /// @param target  NaN when the reply carries no setpoint of its own
     void adopt(const char *mode, float target, uint32_t now) {
         if (drive_ != HeatCoolDrive::NONE || mode == nullptr) return;
