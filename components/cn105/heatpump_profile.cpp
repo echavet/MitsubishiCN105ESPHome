@@ -1207,8 +1207,11 @@ void HeatPumpProfile::restore_setpoints() {
     }
     // Preserve the restored HEAT_COOL band when hardware reports HEAT, COOL or AUTO.
     // OFF and the other supported mode transitions are still reconciled normally.
-    // A band saved with crossed edges would never be acted on.
-    const cn105_protocol::DualBand band = cn105_protocol::ordered_band(s.target_low, s.target_high);
+    // Band control never acts on a band saved with crossed edges. Without it the edges
+    // stay as they were saved.
+    const cn105_protocol::DualBand band = hp_.auto_band_control_
+        ? cn105_protocol::ordered_band(s.target_low, s.target_high)
+        : cn105_protocol::DualBand{s.target_low, s.target_high};
     hp_.mode = climate::CLIMATE_MODE_HEAT_COOL;
     hp_.setTargetTemperatureLow(band.low);
     hp_.setTargetTemperatureHigh(band.high);

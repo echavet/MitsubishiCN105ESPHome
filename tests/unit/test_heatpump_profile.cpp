@@ -87,6 +87,14 @@ protected:
         ASSERT_EQ(target, 21);
         writes.clear();
     }
+    // A boot with restore_setpoints and a HEAT_COOL band saved before it.
+    void restore(float low, float high) {
+        hp.restore_setpoints_ = true;
+        auto record = HeatPumpProtocol::saved_setpoint_state(CLIMATE_MODE_HEAT_COOL, low, high);
+        global_preferences->make_preference<decltype(record)>(1 ^ 0x53504E54UL).save(&record);
+        hp.profile.restore_setpoints();
+        hp.profile.reset();
+    }
     void queue_cool() {
         room = 25;
         telemetry();
@@ -131,6 +139,28 @@ TEST_F(BandProfile, UnchangedPreWritePairCannotAuthorizeARetry) {
     EXPECT_EQ(writes.size(), 1U);
     EXPECT_EQ(mode, 8);
     EXPECT_EQ(target, 21);
+}
+
+TEST_F(BandProfile, RestoredBandOrdersCrossedEdges) {
+    restore(23, 21);
+    EXPECT_EQ(hp.low, 21);
+    EXPECT_EQ(hp.high, 23);
+}
+
+// Without the option a saved band is restored as it was, crossed edges included.
+TEST_F(BandProfile, OptionOffRestoreKeepsACrossedBandAndItsWireTarget) {
+    hp.auto_band_control_ = false;
+    restore(24, 20);
+    EXPECT_EQ(hp.low, 24);
+    EXPECT_EQ(hp.high, 20);
+    polls(5);
+    hp.high = 23;
+    hp.profile.control_temperature();
+    hp.wantedSettings.hasChanged = true;
+    send();
+    ASSERT_EQ(writes.size(), 1U);
+    EXPECT_EQ(writes.front()[6], 0x04);
+    EXPECT_EQ(writes.front()[19], 0xb0);
 }
 
 }  // namespace
