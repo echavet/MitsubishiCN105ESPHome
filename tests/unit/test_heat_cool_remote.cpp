@@ -295,7 +295,7 @@ TEST_F(HeatCoolRemoteTest, AutomaticCommandCarriesModeAndSetpointButNeverPower) 
     room = 20.5f;
     poll();
     ASSERT_TRUE(send());
-    expect_packet(kMode | kTemperature, 0x01, 21);
+    expect_packet(kMode | kTemperature | kVane, 0x01, 21);
     expect_head("ON", "HEAT", 21);
 
     // Back in the band after the dwell: AUTO at the midpoint, again without power.
@@ -303,7 +303,7 @@ TEST_F(HeatCoolRemoteTest, AutomaticCommandCarriesModeAndSetpointButNeverPower) 
     now += 10 * 60 * 1000;
     poll();
     ASSERT_TRUE(send());
-    expect_packet(kMode | kTemperature, 0x08, 22);
+    expect_packet(kMode | kTemperature | kVane, 0x08, 22);
     expect_head("ON", "AUTO", 22);
 }
 
@@ -468,7 +468,7 @@ TEST_F(HeatCoolRemoteTest, HeadThatIgnoresTheCommandIsFollowed) {
     head.deaf = 100;
     run(300);
     EXPECT_EQ(packets, 1);
-    expect_packet(kMode | kTemperature, 0x01, 21);
+    expect_packet(kMode | kTemperature | kVane, 0x01, 21);
     expect_head("ON", "AUTO", 22);
     EXPECT_EQ(mode, CLIMATE_MODE_AUTO);
     EXPECT_EQ(saved_mode, CLIMATE_MODE_AUTO);
@@ -491,7 +491,7 @@ TEST_F(HeatCoolRemoteTest, RemoteOffJustBeforeADriveChangeStaysOff) {
     room = 20.5f;
     reevaluate(true);
     ASSERT_TRUE(send());
-    expect_packet(kMode | kTemperature, 0x01, 21);
+    expect_packet(kMode | kTemperature | kVane, 0x01, 21);
     EXPECT_STREQ(head.power, "OFF");
 
     poll();
@@ -593,7 +593,7 @@ TEST_F(HeatCoolRemoteTest, HomeAssistantSwitchesOnFromOffAndResumesBandControl) 
 
     poll("AUTO_HEAT");
     ASSERT_TRUE(send());
-    expect_packet(kMode | kTemperature, 0x08, 21);
+    expect_packet(kMode | kTemperature | kVane, 0x08, 21);
     expect_head("ON", "AUTO", 21);
     EXPECT_EQ(mode, CLIMATE_MODE_HEAT_COOL);
 }
@@ -669,7 +669,7 @@ TEST_F(HeatCoolRemoteTest, DirectionOfTheSamePollKeepsAutoThatStartsToHeat) {
     room = 20.5f;
     poll("AUTO_HEAT");
     ASSERT_TRUE(send());
-    expect_packet(kMode | kTemperature, 0x08, 21);
+    expect_packet(kMode | kTemperature | kVane, 0x08, 21);
     expect_head("ON", "AUTO", 21);
     for (int i = 0; i < 5; ++i) {
         poll("AUTO_HEAT");
@@ -701,9 +701,11 @@ TEST_F(HeatCoolRemoteTest, AutomaticCommandKeepsAVaneHomeAssistantJustChose) {
     wanted.resetSettings();  // sent; the head has not reported it yet
     EXPECT_STREQ(HeatPumpProtocol::vane_for_automatic_packet(wanted, current, now + 2999, 3000), VANE_MAP[2]);
     EXPECT_STREQ(HeatPumpProtocol::vane_for_automatic_packet(wanted, current, now + 3000, 3000), VANE_MAP[5]);
-    // Home Assistant never chose a vane: no vane field, as before.
+    // Home Assistant never chose a vane: the reported one, so that the head keeps it.
     wantedHeatpumpSettings untouched;
-    EXPECT_EQ(HeatPumpProtocol::vane_for_automatic_packet(untouched, current, now, 3000), nullptr);
+    EXPECT_STREQ(HeatPumpProtocol::vane_for_automatic_packet(untouched, current, now, 3000), VANE_MAP[5]);
+    // Nothing reported yet either: no vane field.
+    EXPECT_EQ(HeatPumpProtocol::vane_for_automatic_packet(untouched, heatpumpSettings{}, now, 3000), nullptr);
 }
 
 TEST_F(HeatCoolRemoteTest, RestoredHeadWhoseFirstReplyHasNoSetpointKeepsBandControl) {
@@ -730,7 +732,7 @@ TEST_F(HeatCoolRemoteTest, WholeDegreeReplyBeforeHalfDegreesIsNotARemoteChange) 
     poll();  // the same setpoint, now read as 22.5
     EXPECT_EQ(mode, CLIMATE_MODE_HEAT_COOL);
     ASSERT_TRUE(send());
-    expect_packet(kMode | kTemperature, 0x08, 22);
+    expect_packet(kMode | kTemperature | kVane, 0x08, 22);
     run(3);
     EXPECT_EQ(mode, CLIMATE_MODE_HEAT_COOL);
     expect_head("ON", "AUTO", 22);
@@ -783,7 +785,7 @@ TEST_F(HeatCoolRemoteTest, LateConfirmationBeforeDeadlineKeepsControl) {
     poll("AUTO_HEAT");
     head.deaf = 1;
     ASSERT_TRUE(send());
-    expect_packet(kMode | kTemperature, 0x08, 21);
+    expect_packet(kMode | kTemperature | kVane, 0x08, 21);
     for (int i = 0; i < 3; ++i) poll("AUTO_HEAT");
     ASSERT_FALSE(queued);
     head.temperature = 21;  // the head shows the setpoint after all

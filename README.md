@@ -365,7 +365,8 @@ can switch to explicit HEAT or COOL. After the room recovers it returns to AUTO
 following a 10-minute minimum dwell. Editing the band can release the dwell early.
 
 The remote stays in charge. The commands band control sends on its own carry a mode
-and a setpoint, never power, so a head that was switched off stays off. Only selecting
+and a setpoint, never power, so a head that was switched off stays off. They repeat
+the vane the head reports, so a vane chosen with the remote is kept. Only selecting
 `heat_cool` in Home Assistant switches it on. The head confirms a command by reporting the
 requested mode and setpoint together. If the remote changes either one before
 confirmation, a reply that mixes the old and requested settings ends band control

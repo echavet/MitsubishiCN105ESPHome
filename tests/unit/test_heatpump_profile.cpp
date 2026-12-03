@@ -116,7 +116,7 @@ protected:
         room = 25;
         polls(5);
         ASSERT_EQ(writes.size(), 1U);
-        EXPECT_EQ(writes.front()[6], 0x06);
+        EXPECT_EQ(writes.front()[6], 0x16);
         EXPECT_EQ(mode, 3);
         EXPECT_EQ(target, 23);
     }
@@ -132,7 +132,7 @@ protected:
         queue_cool();
         send();
         ASSERT_EQ(writes.size(), 1U);
-        ASSERT_EQ(writes.front()[6], 0x06);  // mode and setpoint, no power
+        ASSERT_EQ(writes.front()[6], 0x16);  // mode, setpoint and the reported vane, no power
         ASSERT_EQ(mode, 3);
         ASSERT_EQ(target, 23);
         mode = remote_mode;
@@ -164,6 +164,23 @@ TEST_F(BandProfile, UnchangedPreWritePairCannotAuthorizeARetry) {
     EXPECT_EQ(writes.size(), 1U);
     EXPECT_EQ(mode, 8);
     EXPECT_EQ(target, 21);
+}
+
+// Some heads move the vane to its default on a SET without one. An automatic command
+// repeats the vane the head reports, also when Home Assistant never chose one.
+TEST_F(BandProfile, AutomaticCommandRepeatsAVaneChosenWithTheRemote) {
+    establish();
+    vane = 4;  // the remote
+    polls(1);
+    queue_cool();
+    send();
+    ASSERT_EQ(writes.size(), 1U);
+    EXPECT_EQ(writes.front()[6], 0x16);
+    EXPECT_EQ(writes.front()[12], 4);
+    EXPECT_EQ(vane, 4);
+    polls(5);
+    EXPECT_EQ(hp.mode, CLIMATE_MODE_HEAT_COOL);
+    EXPECT_EQ(writes.size(), 1U);
 }
 
 // Band control continues after a link drop or a reboot only from a mode and setpoint
@@ -213,7 +230,7 @@ TEST_F(BandProfile, RestoredBandResumesFromAutoAtTheMidpoint) {
     polls(5);
     EXPECT_EQ(hp.mode, CLIMATE_MODE_HEAT_COOL);
     ASSERT_EQ(writes.size(), 1U);  // AUTO is heating: the low edge
-    EXPECT_EQ(writes.front()[6], 0x06);
+    EXPECT_EQ(writes.front()[6], 0x16);
     EXPECT_EQ(mode, 8);
     EXPECT_EQ(target, 21);
 }
