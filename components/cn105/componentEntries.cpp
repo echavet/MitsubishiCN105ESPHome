@@ -103,11 +103,19 @@ void CN105Climate::loop() {
                             ESP_LOGW(LOG_CYCLE_TAG, "No reply to %s (0x%02X) before the cycle timeout",
                                 stalled->description, stalled->code);
                         }
+
+                        // Invalidate the dead cycle's pending gap timer (after reading `stalled`)
+                        this->scheduler_.reset_pending();
+
                         // A timed-out cycle never reaches terminateCycle(), the only other place the remote
                         // temperature is sent. Without this, a unit that keeps missing a request keeps the
                         // last remote temperature it received for as long as the cycles keep timing out.
                         if (this->shouldSendExternalTemperature_) {
-                            this->sendRemoteTemperature();
+                            this->set_timeout("remote_temp_after_timeout", RequestScheduler::RESPONSE_GAP_MS, [this]() {
+                                if (this->isHeatpumpConnected() && this->shouldSendExternalTemperature_) {
+                                    this->sendRemoteTemperature();
+                                }
+                            });
                         }
                     }
                 } else { // we are not running a cycle

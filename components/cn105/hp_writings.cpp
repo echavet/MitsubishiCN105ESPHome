@@ -471,14 +471,28 @@ void CN105Climate::handleHeatpumpAck() {
 }
 
 void CN105Climate::sendSecondFunctionsPacket() {
+    // Claim the bus now and hold it through the gap, so no poll or settings write can start in it.
     if (!this->bus_gate_.begin(cn105::BusRequestKind::SET_FUNCTIONS_PART2, cn105::BusExpectedResponse::ACK, CUSTOM_MILLIS)) {
         ESP_LOGW(TAG, "setFunctions part 2 not sent: another request is waiting for its reply, re-reading functions");
         this->isGetFunctions_ = true;
         return;
     }
-    ESP_LOGD(TAG, "sending a setFunctions packet part 2");
-    if (!this->writePacket(this->functions_second_packet_, PACKET_LEN)) {
-        // Part 1 was already acknowledged: the unit may hold a half-applied write. Re-read it.
-        this->isGetFunctions_ = true;
-    }
+    // Let the line go idle after the part 1 ACK before writing (same gap as the poll cycle,
+    // see RequestScheduler::RESPONSE_GAP_MS): a unit can miss a write that follows its ACK at once.
+    static const char* const kFunctionsPart2Timer = "functions_part2";
+    this->set_timeout(kFunctionsPart2Timer, RequestScheduler::RESPONSE_GAP_MS, [this]() {
+        // A reconnect during the gap released the claim (disconnectUART): the session this
+        // part 1 belonged to is gone, and part 2 must not reach a unit that never saw part 1.
+        if (!this->isHeatpumpConnected() ||
+            this->bus_gate_.outstanding_kind() != cn105::BusRequestKind::SET_FUNCTIONS_PART2) {
+            ESP_LOGW(TAG, "setFunctions part 2 dropped: link was reset after part 1, re-reading functions");
+            this->isGetFunctions_ = true;
+            return;
+        }
+        ESP_LOGD(TAG, "sending a setFunctions packet part 2");
+        if (!this->writePacket(this->functions_second_packet_, PACKET_LEN)) {
+            // Part 1 was already acknowledged: the unit may hold a half-applied write. Re-read it.
+            this->isGetFunctions_ = true;
+        }
+    });
 }
