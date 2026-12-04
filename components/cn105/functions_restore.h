@@ -135,7 +135,7 @@ public:
     }
 
 private:
-    bool enabled_ = true;
+    bool enabled_ = false;
     bool valid_ = false;
     bool window_open_ = false;
     uint32_t saved_ms_ = 0;

@@ -259,7 +259,7 @@ Handshake replies that do not answer the pending CONNECT (a `0x7A` after `0x5B`,
 > [!NOTE]
 > **Behaviour change for existing `installer_mode` users.** Earlier versions sent `0x5B` *instead of* `0x5A`, and went back to `0x5A` if the unit did not answer within 10 s. The component now always sends `0x5A` first and uses `0x5B` only as an upgrade, with a 5 s fallback. A unit that ignores `0x5B` therefore ends up on a working standard session without a reconnect. It is not yet documented which units need `0x5B` to follow `0x5A` rather than replace it. If `installer_mode` worked for you before and no longer does, please open an issue with your model and the `CN105_CONN` logs (set `CN105_CONN: DEBUG`).
 
-`restore_state_after_functions` protects against units that power themselves off after a Function Settings read or write (`hardware_settings`, or the functions get/set buttons). The component saves the unit's state (power, mode, setpoint, fan, vanes) before the access and, if the unit turns off within 5 s (plus one `update_interval`) of the read finishing, queues a command to put it back. Default is `true`; set it to `false` to disable. See [Restoring the unit state after a functions access](#restoring-the-unit-state-after-a-functions-access).
+`restore_state_after_functions` protects against units that power themselves off after a Function Settings read or write (`hardware_settings`, or the functions get/set buttons). The component saves the unit's state (power, mode, setpoint, fan, vanes) before the access and, if the unit turns off within 5 s (plus one `update_interval`) of the read finishing, queues a command to put it back. Default is `false`; set it to `true` to enable. **It cannot tell a remote OFF from the OFF caused by a functions access**, so when enabled it can turn back on a unit you just switched off with the IR remote. See [Restoring the unit state after a functions access](#restoring-the-unit-state-after-a-functions-access).
 
 `fahrenheit_compatibility` improves compatibility with HomeAssistant installations using Fahrenheit units. Mitsubishi uses a custom lookup table to convert F to C which doesn't correspond to the actual math in all cases. This can result in external thermostats and HomeAssistant "disagreeing" on what the current setpoint is. Setting this value to `standard` (or `alt` for alternative conversion tables) forces the component to use the same lookup tables, resulting in more consistent display of setpoints. For MSZ-A24NA and similar units, use `msz_a24na` to use the MSZ-A24NA Fahrenheit-to-Celsius table. Recommended for Fahrenheit users. (See https://github.com/MitsubishiCN105ESPHome/MitsubishiCN105ESPHome/pull/298.)
 
@@ -294,8 +294,8 @@ climate:
     connection_bootstrap_delay: 30s
     # Optional: use extended CONNECT handshake (0x5B) for installer/service privileges
     installer_mode: false
-    # Re-apply the unit's previous state if a Function Settings read/write switches it off (default: true)
-    restore_state_after_functions: true
+    # Re-apply the unit's previous state if a Function Settings read/write switches it off (default: false)
+    restore_state_after_functions: false
     # Various optional sensors, not all sensors are supported by all heatpumps
     compressor_frequency_sensor:
       name: Compressor Frequency
@@ -1146,12 +1146,15 @@ These Mitsubishi resources document the function setting codes for various equip
 > [!WARNING]
 > On at least one ducted P-series unit (PVA with a PAR-40MAAU wired remote), enabling `hardware_settings` switched
 > the unit **off** a few seconds after the ESP connected, even though the settings read back correctly. See
-> #784. `restore_state_after_functions` (on by default) turns the unit back on, but the unit may still stop briefly.
+> #784. `restore_state_after_functions: true` (off by default) turns the unit back on, but the unit may still stop briefly.
 > Watch the unit's state after the first boot with this block, and remove it if the unit keeps stopping.
 
 ### Restoring the unit state after a functions access
 
-Reading or writing Function Settings can make some units power themselves off. The `restore_state_after_functions` option (default `true`) detects this and puts the unit back.
+Reading or writing Function Settings can make some units power themselves off. The `restore_state_after_functions` option (default `false`) detects this and puts the unit back.
+
+> [!WARNING]
+> **This option cannot tell a remote OFF from the OFF caused by a functions access (the one it is meant to restore).** If you switch the unit off with the IR remote inside the restore window, the component turns it back on.
 
 - **When the state is saved:** just before the functions read (`0x20`) starts, or before a functions write. A write followed by its read-back keeps the state saved before the write.
 - **What is saved:** power, mode, target temperature, fan speed, vane and horizontal vane, as last reported by the unit. Nothing is saved until the unit has reported power and mode at least once.
@@ -1164,16 +1167,15 @@ Reading or writing Function Settings can make some units power themselves off. T
   - the window (5 s plus one `update_interval`) ends with the unit still on
 - **Limitations:**
   - it only restores the *power-off* case. Other side effects of a functions access are not corrected.
-  - it cannot tell the difference between the unit switching itself off and someone switching it off with the IR remote inside the window, so the unit would be turned back on.
   - a second functions access within 10 s of the first keeps the state saved by the first, even if the unit was changed in between.
   - it has no effect when no functions access happens (no `hardware_settings`, and the get/set buttons are never pressed).
 
-To turn it off:
+To turn it on:
 
 ```yaml
 climate:
   - platform: cn105
-    restore_state_after_functions: false
+    restore_state_after_functions: true
 ```
 
 ### Configuration

@@ -578,7 +578,7 @@ CONFIG_SCHEMA = (
             ): REMOTE_TEMPERATURE_CONTROL_SENSOR_SCHEMA,
             #cv.Optional(CONF_REMOTE_TEMPERATURE_MARGIN, default=0.4): cv.positive_float,
             cv.Optional(CONF_POWER_UNIT_IS_BTU, default=False): cv.boolean,
-            cv.Optional(CONF_RESTORE_STATE_AFTER_FUNCTIONS, default=True): cv.boolean,
+            cv.Optional(CONF_RESTORE_STATE_AFTER_FUNCTIONS, default=False): cv.boolean,
             # mode/fan_mode/swing_mode defaults depend on the profile and are applied in to_code.
             cv.Optional(CONF_SUPPORTS, default={}): cv.Schema(
                 {

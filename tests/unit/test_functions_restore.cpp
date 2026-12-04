@@ -38,6 +38,7 @@ heatpumpSettings unitOff() {
 // Snapshot with the read finished, window open at `at`.
 FunctionsSnapshot armed(const heatpumpSettings& saved, uint32_t at = kStartMs) {
     FunctionsSnapshot snap;
+    snap.set_enabled(true);
     EXPECT_TRUE(snap.capture(saved, at));
     snap.open_window(at);
     return snap;
@@ -51,6 +52,7 @@ FunctionsSnapshot armed(const heatpumpSettings& saved, uint32_t at = kStartMs) {
 
 TEST(FunctionsSnapshotCapture, SavesStateWhenEnabled) {
     FunctionsSnapshot snap;
+    snap.set_enabled(true);
     EXPECT_TRUE(snap.capture(unitOn(), kStartMs));
     EXPECT_TRUE(snap.valid());
     EXPECT_FALSE(snap.window_open());
@@ -67,6 +69,7 @@ TEST(FunctionsSnapshotCapture, DisabledSavesNothing) {
 
 TEST(FunctionsSnapshotCapture, NullPowerOrModeSavesNothing) {
     FunctionsSnapshot snap;
+    snap.set_enabled(true);
     heatpumpSettings noPower = unitOn();
     noPower.power = nullptr;
     EXPECT_FALSE(snap.capture(noPower, kStartMs));
@@ -81,6 +84,7 @@ TEST(FunctionsSnapshotCapture, NullPowerOrModeSavesNothing) {
 TEST(FunctionsSnapshotCapture, SecondCaptureKeepsTheFirstState) {
     // SET followed by GET: the state before the SET is the one to restore.
     FunctionsSnapshot snap;
+    snap.set_enabled(true);
     ASSERT_TRUE(snap.capture(unitOn(), kStartMs));
     EXPECT_FALSE(snap.capture(unitOff(), kStartMs + 1000));
     EXPECT_STREQ(snap.saved().power, "ON");
@@ -88,6 +92,7 @@ TEST(FunctionsSnapshotCapture, SecondCaptureKeepsTheFirstState) {
 
 TEST(FunctionsSnapshotCapture, SecondCaptureClosesTheWindowAndRefreshesTheTimer) {
     FunctionsSnapshot snap;
+    snap.set_enabled(true);
     ASSERT_TRUE(snap.capture(unitOn(), kStartMs));
     snap.open_window(kStartMs + 100);
     ASSERT_TRUE(snap.window_open());
@@ -103,6 +108,7 @@ TEST(FunctionsSnapshotCapture, SecondCaptureClosesTheWindowAndRefreshesTheTimer)
 
 TEST(FunctionsSnapshotCapture, ExpiredSnapshotIsReplaced) {
     FunctionsSnapshot snap;
+    snap.set_enabled(true);
     ASSERT_TRUE(snap.capture(unitOff(), kStartMs));
     EXPECT_TRUE(snap.capture(unitOn(), kStartMs + kMaxAgeMs + 1));
     EXPECT_STREQ(snap.saved().power, "ON");
@@ -110,6 +116,7 @@ TEST(FunctionsSnapshotCapture, ExpiredSnapshotIsReplaced) {
 
 TEST(FunctionsSnapshotCapture, ExpiredSnapshotIsDroppedWhenNewStateIsUnusable) {
     FunctionsSnapshot snap;
+    snap.set_enabled(true);
     ASSERT_TRUE(snap.capture(unitOn(), kStartMs));
     heatpumpSettings noPower = unitOn();
     noPower.power = nullptr;
@@ -123,6 +130,7 @@ TEST(FunctionsSnapshotCapture, ExpiredSnapshotIsDroppedWhenNewStateIsUnusable) {
 
 TEST(FunctionsSnapshotExpiry, ReadInProgressUsesTheSnapshotMaxAge) {
     FunctionsSnapshot snap;
+    snap.set_enabled(true);
     ASSERT_TRUE(snap.capture(unitOn(), kStartMs));
     EXPECT_FALSE(snap.expired(kStartMs + kMaxAgeMs));      // exactly at the limit is kept
     EXPECT_TRUE(snap.expired(kStartMs + kMaxAgeMs + 1));
@@ -136,6 +144,7 @@ TEST(FunctionsSnapshotExpiry, OpenWindowUsesTheRestoreWindow) {
 
 TEST(FunctionsSnapshotExpiry, OpeningTheWindowRestartsTheTimer) {
     FunctionsSnapshot snap;
+    snap.set_enabled(true);
     ASSERT_TRUE(snap.capture(unitOn(), kStartMs));
     snap.open_window(kStartMs + 8000);                      // read took 8 s
     EXPECT_FALSE(snap.expired(kStartMs + 8000 + kWindowMs));
@@ -144,6 +153,7 @@ TEST(FunctionsSnapshotExpiry, OpeningTheWindowRestartsTheTimer) {
 
 TEST(FunctionsSnapshotExpiry, CustomWindowReplacesTheBaseWindow) {
     FunctionsSnapshot snap;
+    snap.set_enabled(true);
     ASSERT_TRUE(snap.capture(unitOn(), kStartMs));
     snap.open_window(kStartMs, kWindowMs + 8000);           // e.g. an 8 s update interval
     EXPECT_FALSE(snap.expired(kStartMs + kWindowMs + 8000));
@@ -154,6 +164,7 @@ TEST(FunctionsSnapshotExpiry, CustomWindowReplacesTheBaseWindow) {
 TEST(FunctionsSnapshotExpiry, SurvivesMillisRollover) {
     const uint32_t start = UINT32_MAX - 1000;
     FunctionsSnapshot snap;
+    snap.set_enabled(true);
     ASSERT_TRUE(snap.capture(unitOn(), start));
     EXPECT_FALSE(snap.expired(start + kMaxAgeMs));
     EXPECT_TRUE(snap.expired(start + kMaxAgeMs + 1));
@@ -161,6 +172,7 @@ TEST(FunctionsSnapshotExpiry, SurvivesMillisRollover) {
 
 TEST(FunctionsSnapshotExpiry, OpenWindowWithoutSnapshotDoesNothing) {
     FunctionsSnapshot snap;
+    snap.set_enabled(true);
     snap.open_window(kStartMs);
     EXPECT_FALSE(snap.valid());
     EXPECT_FALSE(snap.window_open());
@@ -179,11 +191,13 @@ TEST(FunctionsSnapshotExpiry, DiscardClearsSnapshotAndWindow) {
 
 TEST(FunctionsSnapshotRestore, NoSnapshotDoesNothing) {
     FunctionsSnapshot snap;
+    snap.set_enabled(true);
     EXPECT_FALSE(snap.on_settings(unitOff(), false, kStartMs).restore);
 }
 
 TEST(FunctionsSnapshotRestore, ReadStillInProgressKeepsWaiting) {
     FunctionsSnapshot snap;
+    snap.set_enabled(true);
     ASSERT_TRUE(snap.capture(unitOn(), kStartMs));
     EXPECT_FALSE(snap.on_settings(unitOff(), false, kStartMs + 1000).restore);
     EXPECT_TRUE(snap.valid());  // not discarded: the read has not finished
@@ -197,6 +211,7 @@ TEST(FunctionsSnapshotRestore, ExpiredSnapshotIsDiscardedWithoutRestoring) {
 
 TEST(FunctionsSnapshotRestore, ReadThatNeverFinishedIsDiscarded) {
     FunctionsSnapshot snap;
+    snap.set_enabled(true);
     ASSERT_TRUE(snap.capture(unitOn(), kStartMs));
     EXPECT_FALSE(snap.on_settings(unitOff(), false, kStartMs + kMaxAgeMs + 1).restore);
     EXPECT_FALSE(snap.valid());
@@ -369,6 +384,7 @@ TEST(FunctionsSnapshotRestore, RestoreHappensOnlyOnce) {
 
 TEST(FunctionsSnapshotSequence, WriteThenReadBackRestoresTheStateBeforeTheWrite) {
     FunctionsSnapshot snap;
+    snap.set_enabled(true);
     ASSERT_TRUE(snap.capture(unitOn(), kStartMs));                 // setFunctions()
     // The write powers the unit off; the settings reply arrives before the read-back starts.
     EXPECT_FALSE(snap.on_settings(unitOff(), false, kStartMs + 300).restore);  // window not open yet
@@ -400,4 +416,15 @@ TEST(FunctionsSnapshotSequence, CanBeReusedAfterARestore) {
     ASSERT_TRUE(snap.capture(unitOn(), later));
     snap.open_window(later);
     EXPECT_TRUE(snap.on_settings(unitOff(), false, later + 100).restore);
+}
+
+TEST(FunctionsSnapshotSequence, DefaultSendsNoOnCommandAfterARemoteOff) {
+    FunctionsSnapshot snap;                                        // default: option not set
+    EXPECT_FALSE(snap.enabled());
+    EXPECT_FALSE(snap.capture(unitOn(), kStartMs));                // unit ON, functions read starts
+    snap.open_window(kStartMs + 900);                              // 0x22 arrives
+    // Switched off with the IR remote: seen in the next settings reply.
+    const auto r = snap.on_settings(unitOff(), false, kStartMs + 1200);
+    EXPECT_FALSE(r.restore);
+    EXPECT_EQ(r.power, nullptr);                                   // no ON command
 }
