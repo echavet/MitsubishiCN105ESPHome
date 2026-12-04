@@ -67,18 +67,23 @@ TEST(FunctionsSnapshotCapture, DisabledSavesNothing) {
     EXPECT_FALSE(snap.valid());
 }
 
-TEST(FunctionsSnapshotCapture, NullPowerOrModeSavesNothing) {
+TEST(FunctionsSnapshotCapture, NullPowerSavesNothing) {
     FunctionsSnapshot snap;
     snap.set_enabled(true);
     heatpumpSettings noPower = unitOn();
     noPower.power = nullptr;
     EXPECT_FALSE(snap.capture(noPower, kStartMs));
     EXPECT_FALSE(snap.valid());
+}
 
+TEST(FunctionsSnapshotCapture, NullModeStillSaves) {
+    // Only the power is restored, so a unit that has not reported its mode yet is still covered.
+    FunctionsSnapshot snap;
+    snap.set_enabled(true);
     heatpumpSettings noMode = unitOn();
     noMode.mode = nullptr;
-    EXPECT_FALSE(snap.capture(noMode, kStartMs));
-    EXPECT_FALSE(snap.valid());
+    EXPECT_TRUE(snap.capture(noMode, kStartMs));
+    EXPECT_TRUE(snap.valid());
 }
 
 TEST(FunctionsSnapshotCapture, SecondCaptureKeepsTheFirstState) {
@@ -268,18 +273,9 @@ TEST(FunctionsSnapshotRestore, PowerOffAtTheLastMomentOfTheWindowRestores) {
     EXPECT_TRUE(snap.on_settings(unitOff(), false, kStartMs + kWindowMs).restore);
 }
 
-TEST(FunctionsSnapshotRestore, UnchangedOptionalFieldsAreNotResent) {
-    FunctionsSnapshot snap = armed(unitOn());
-    const auto r = snap.on_settings(unitOff(), false, kStartMs + 100);
-    ASSERT_TRUE(r.restore);
-    EXPECT_STREQ(r.mode, "HEAT");  // the mode is always re-sent with the power
-    EXPECT_EQ(r.fan, nullptr);
-    EXPECT_EQ(r.vane, nullptr);
-    EXPECT_EQ(r.wide_vane, nullptr);
-    EXPECT_FALSE(r.set_temperature);
-}
-
-TEST(FunctionsSnapshotRestore, ChangedFieldsAreResent) {
+TEST(FunctionsSnapshotRestore, OnlyThePowerIsRestoredWhateverElseChanged) {
+    // The unit changes nothing but the power. A different mode, fan, vane or setpoint means
+    // someone changed it since (IR remote): it must not be sent back.
     FunctionsSnapshot snap = armed(unitOn());
     heatpumpSettings received = unitOff();
     received.mode = "AUTO";
@@ -291,84 +287,7 @@ TEST(FunctionsSnapshotRestore, ChangedFieldsAreResent) {
     const auto r = snap.on_settings(received, false, kStartMs + 100);
 
     ASSERT_TRUE(r.restore);
-    EXPECT_STREQ(r.mode, "HEAT");
-    EXPECT_STREQ(r.fan, "2");
-    EXPECT_STREQ(r.vane, "↓");
-    EXPECT_STREQ(r.wide_vane, "|");
-    ASSERT_TRUE(r.set_temperature);
-    EXPECT_FLOAT_EQ(r.temperature, 21.5f);
-}
-
-TEST(FunctionsSnapshotRestore, FieldsCompareByContentNotByPointer) {
-    FunctionsSnapshot snap = armed(unitOn());
-    char fan[] = "2";   // same text, different pointer
-    heatpumpSettings received = unitOff();
-    received.fan = fan;
-    const auto r = snap.on_settings(received, false, kStartMs + 100);
-    ASSERT_TRUE(r.restore);
-    EXPECT_EQ(r.fan, nullptr);
-}
-
-TEST(FunctionsSnapshotRestore, NullReceivedFieldCountsAsChanged) {
-    FunctionsSnapshot snap = armed(unitOn());
-    heatpumpSettings received = unitOff();
-    received.mode = nullptr;
-    received.fan = nullptr;
-    received.vane = nullptr;
-    received.wideVane = nullptr;
-    const auto r = snap.on_settings(received, false, kStartMs + 100);
-    ASSERT_TRUE(r.restore);
-    EXPECT_STREQ(r.mode, "HEAT");
-    EXPECT_STREQ(r.fan, "2");
-    EXPECT_STREQ(r.vane, "↓");
-    EXPECT_STREQ(r.wide_vane, "|");
-}
-
-TEST(FunctionsSnapshotRestore, NullSavedFieldIsNeverSent) {
-    heatpumpSettings saved = unitOn();
-    saved.fan = nullptr;
-    saved.vane = nullptr;
-    saved.wideVane = nullptr;
-    FunctionsSnapshot snap = armed(saved);
-    heatpumpSettings received = unitOff();
-    received.fan = "AUTO";
-    received.vane = "AUTO";
-    received.wideVane = "SWING";
-    const auto r = snap.on_settings(received, false, kStartMs + 100);
-    ASSERT_TRUE(r.restore);
-    EXPECT_EQ(r.fan, nullptr);
-    EXPECT_EQ(r.vane, nullptr);
-    EXPECT_EQ(r.wide_vane, nullptr);
-}
-
-TEST(FunctionsSnapshotRestore, TemperatureResentWhenReceivedIsNaN) {
-    FunctionsSnapshot snap = armed(unitOn());
-    heatpumpSettings received = unitOff();
-    received.temperature = NAN;
-    const auto r = snap.on_settings(received, false, kStartMs + 100);
-    ASSERT_TRUE(r.restore);
-    EXPECT_TRUE(r.set_temperature);
-    EXPECT_FLOAT_EQ(r.temperature, 21.5f);
-}
-
-TEST(FunctionsSnapshotRestore, TemperatureWithinToleranceIsNotResent) {
-    FunctionsSnapshot snap = armed(unitOn());
-    heatpumpSettings received = unitOff();
-    received.temperature = 21.505f;   // within 0.01
-    EXPECT_FALSE(snap.on_settings(received, false, kStartMs + 100).set_temperature);
-}
-
-TEST(FunctionsSnapshotRestore, UnusableSavedTemperatureIsNeverSent) {
-    for (float saved_temp : {NAN, -1.0f, 0.0f}) {
-        heatpumpSettings saved = unitOn();
-        saved.temperature = saved_temp;
-        FunctionsSnapshot snap = armed(saved);
-        heatpumpSettings received = unitOff();
-        received.temperature = 24.0f;
-        const auto r = snap.on_settings(received, false, kStartMs + 100);
-        ASSERT_TRUE(r.restore);
-        EXPECT_FALSE(r.set_temperature) << saved_temp;
-    }
+    EXPECT_STREQ(r.power, "ON");
 }
 
 TEST(FunctionsSnapshotRestore, RestoreHappensOnlyOnce) {

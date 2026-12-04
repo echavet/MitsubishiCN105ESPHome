@@ -55,8 +55,8 @@ void CN105Climate::discardFunctionsSnapshot() {
 
 void CN105Climate::captureStateBeforeFunctions() {
     if (this->functions_snapshot_.capture(this->currentSettings, CUSTOM_MILLIS)) {
-        ESP_LOGD(LOG_FUNCTIONS_TAG, "Saved unit state before functions access (power=%s mode=%s)",
-            this->functions_snapshot_.saved().power, this->functions_snapshot_.saved().mode);
+        ESP_LOGD(LOG_FUNCTIONS_TAG, "Saved unit power state before functions access (power=%s)",
+            this->functions_snapshot_.saved().power);
     }
 }
 
@@ -72,16 +72,11 @@ void CN105Climate::restoreStateAfterFunctions(const heatpumpSettings& received) 
     if (!restore.restore) {
         return;
     }
-    ESP_LOGW(LOG_FUNCTIONS_TAG, "Unit was powered off by the functions access, restoring previous state");
+    ESP_LOGW(LOG_FUNCTIONS_TAG, "Unit was powered off by the functions access, switching it back on");
 
+    // Power only: the access changes nothing else, so mode, setpoint, fan and vanes keep
+    // whatever the unit (or someone with the IR remote) has set since.
     this->wantedSettings.power = restore.power;
-    if (restore.mode != nullptr) this->wantedSettings.mode = restore.mode;
-    if (restore.fan != nullptr) this->wantedSettings.fan = restore.fan;
-    if (restore.vane != nullptr) this->wantedSettings.vane = restore.vane;
-    if (restore.wide_vane != nullptr) this->wantedSettings.wideVane = restore.wide_vane;
-    if (restore.set_temperature) {
-        this->wantedSettings.temperature = this->calculateTemperatureSetting(restore.temperature);
-    }
     this->wantedSettings.hasChanged = true;
     this->wantedSettings.hasBeenSent = false;
     this->wantedSettings.lastChange = CUSTOM_MILLIS;
