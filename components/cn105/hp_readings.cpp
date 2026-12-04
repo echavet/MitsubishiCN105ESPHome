@@ -245,7 +245,11 @@ void CN105Climate::statusChanged(heatpumpStatus status) {
         this->debugStatus("current", currentStatus);
         this->debugStatus("received", status);
         cn105::CommonProtocol::apply_status(*this, status);
-    } // else no change
+    }
+    // The dwell and the direction expiry also elapse on unchanged readings.
+    const auto before = this->action;
+    this->profile_->reevaluate_heat_cool();
+    if (this->action != before) this->publish_state();
 }
 
 

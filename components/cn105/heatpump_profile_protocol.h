@@ -1,6 +1,7 @@
 #pragma once
 #include "cn105_protocol.h"
 #include "cn105_types.h"
+#include "heat_cool_controller.h"
 #include "heatpumpFunctions.h"
 #include "localization.h"
 #include <cmath>
@@ -23,6 +24,88 @@ struct HeatPumpProtocol {
         if (!enabled || !loaded || state.version != 1 || state.mode != static_cast<uint8_t>(climate::CLIMATE_MODE_HEAT_COOL) ||
             std::isnan(state.target_low) || std::isnan(state.target_high) || !supports_dual) return std::nullopt;
         return state;
+    }
+    static bool manages_heat_cool(bool enabled, bool dual_setpoint, climate::ClimateMode mode) {
+        return enabled && dual_setpoint && mode == climate::CLIMATE_MODE_HEAT_COOL;
+    }
+    // Band control queues the mode and the setpoint. Power goes with them only when
+    // Home Assistant selects HEAT_COOL.
+    static void queue_heat_cool(wantedHeatpumpSettings& wanted, const cn105_protocol::HeatCoolCommand& command,
+                                bool encoding_b, bool special_table, uint32_t now, bool switch_on = false) {
+        if (switch_on) wanted.power = POWER_MAP[1];
+        const int index = cn105_protocol::lookup_index(MODE_MAP, 5, cn105_protocol::heat_cool_mode_name(command.drive));
+        wanted.mode = MODE_MAP[index >= 0 ? index : 4];
+        wanted.temperature = calculate_temperature_setting(command.setpoint, encoding_b, special_table);
+        wanted.last_user_temperature = wanted.temperature;
+        wanted.last_user_temperature_ms = now;
+    }
+    // Drops the mode and setpoint band control queued on its own. Anything else that is queued stays.
+    static void cancel_heat_cool(wantedHeatpumpSettings& wanted) {
+        wanted.mode = nullptr;
+        wanted.temperature = -1.0f;
+        if (wanted.power == nullptr && wanted.fan == nullptr && wanted.vane == nullptr && wanted.wideVane == nullptr)
+            wanted.hasChanged = false;
+    }
+    // A reply that shows the head off was not caused by a command that has not been
+    // written. What a running head shows is judged by HeatCoolController::settings_report().
+    static bool supersedes_queued_heat_cool(const heatpumpSettings& settings) {
+        return settings.power != nullptr && std::strcmp(settings.power, "ON") != 0;
+    }
+    // The setpoint a settings reply carries after `setting` was requested.
+    static float readback_temperature(float setting, bool encoding_b, bool special_table) {
+        setting = calculate_temperature_setting(setting, encoding_b, special_table);
+        return encoding_b || special_table ? setting : std::trunc(setting);
+    }
+    // The setpoint a settings reply shows once the head has taken `temperature` the way
+    // encode_control() writes it. A value queued for whole degrees is cut to the half
+    // degree below when the head turned out to take half degrees before the write.
+    static float written_temperature(float temperature, bool encoding_b, bool special_table) {
+        if (special_table) {
+            return cn105_protocol::decode_msz_a24na_setpoint(cn105_protocol::encode_msz_a24na_setpoint(temperature));
+        }
+        if (encoding_b) return (static_cast<uint8_t>(temperature * 2 + 128) - 128) / 2.0f;
+        return std::trunc(temperature);
+    }
+    // Whether a settings reply carries a setpoint of its own. decode_temperature() repeats
+    // the previous value otherwise, and a whole-degree reply from a head that reports
+    // half degrees is a coarser reading of the same setpoint.
+    static bool carries_temperature(const uint8_t* data, bool special_table, bool encoding_b_latched) {
+        if (special_table) return true;
+        if (data[11] == 0x80) return false;
+        if (data[11] != 0x00) return true;
+        return !encoding_b_latched && cn105_protocol::lookup_value_opt(TEMP_MAP, TEMP, 16, data[5]).has_value();
+    }
+    // A settings reply for a head under band control. True when band control has to
+    // stop: another controller chose what the reply shows, or the head is off although
+    // a request had time to switch it on.
+    static bool heat_cool_released(cn105_protocol::HeatCoolController& controller, const heatpumpSettings& received,
+                                   bool carries_temperature, uint32_t now, uint32_t poll_ms) {
+        if (received.power == nullptr || received.mode == nullptr) return false;
+        if (std::strcmp(received.power, "ON") != 0) return controller.off_report(now, poll_ms);
+        return controller.settings_report(received.mode, carries_temperature ? received.temperature : NAN, now,
+                                          poll_ms) == cn105_protocol::HeatCoolReadback::FOREIGN;
+    }
+    // The first settings replies of a session, after a reboot with restore_setpoints or
+    // a reconnect, before band control has taken the head over again. True when the
+    // head runs a mode and setpoint band control would not have set for this band: the
+    // remote chose them in the meantime. DRY, FAN and OFF leave HEAT_COOL through the
+    // mode resolver, and a reply without a setpoint is neither taken over nor followed.
+    static bool heat_cool_taken_over(const cn105_protocol::HeatCoolController& controller,
+                                     const heatpumpSettings& received, bool carries_temperature, float low,
+                                     float high, bool encoding_b, bool special_table) {
+        if (controller.drive() != cn105_protocol::HeatCoolDrive::NONE || !carries_temperature) return false;
+        if (received.power == nullptr || received.mode == nullptr || std::strcmp(received.power, "ON") != 0)
+            return false;
+        if (std::strcmp(received.mode, "AUTO") != 0 && std::strcmp(received.mode, "HEAT") != 0 &&
+            std::strcmp(received.mode, "COOL") != 0) return false;
+        return !cn105_protocol::HeatCoolController::could_have_set(
+            received.mode, received.temperature, low, high, [encoding_b, special_table](float setpoint) {
+                return readback_temperature(setpoint, encoding_b, special_table);
+            });
+    }
+    // The climate mode once the remote has taken a head out of HEAT_COOL band control.
+    static climate::ClimateMode released_mode(const char* power, const char* reported) {
+        return resolve_mode(power, reported, climate::CLIMATE_MODE_AUTO, false);
     }
     static float deadband_setting(float current, float low, float high) {
         if (current < low) return low;
@@ -164,6 +247,18 @@ struct HeatPumpProtocol {
     static const char* vane_for_packet(const wantedHeatpumpSettings& wanted) {
         return wanted.vane != nullptr ? wanted.vane : wanted.last_user_vane;
     }
+    // A command the component queued on its own always carries a vane: some heads move
+    // the vane to its default on a SET without one (7e94ff2), and nobody asked for
+    // that. It repeats the vane the head reports, so that a vane chosen with the remote
+    // is kept. A vane chosen in Home Assistant comes first until the head has had time
+    // to report it.
+    static const char* vane_for_automatic_packet(const wantedHeatpumpSettings& wanted, const heatpumpSettings& current,
+                                                 uint32_t now, uint32_t grace_ms) {
+        if (wanted.vane != nullptr || current.vane == nullptr) return vane_for_packet(wanted);
+        if (wanted.last_user_vane != nullptr && wanted.last_user_vane_ms != 0 &&
+            now - wanted.last_user_vane_ms < grace_ms) return wanted.last_user_vane;
+        return current.vane;
+    }
     static const char* wide_vane_setting(wantedHeatpumpSettings& wanted, const heatpumpSettings& current) {
         if (wanted.wideVane == nullptr) return current.wideVane;
         // AIRFLOW CONTROL requires an active i-See sensor. Keep the current position otherwise,
@@ -174,6 +269,12 @@ struct HeatPumpProtocol {
     }
     static void encode_control(uint8_t* packet, wantedHeatpumpSettings& wanted, const heatpumpSettings& current,
                                bool encoding_b, bool special_table, bool wide_adjust, bool split_horizontal) {
+        encode_control(packet, wanted, current, encoding_b, special_table, wide_adjust, split_horizontal,
+                       vane_for_packet(wanted));
+    }
+    static void encode_control(uint8_t* packet, wantedHeatpumpSettings& wanted, const heatpumpSettings& current,
+                               bool encoding_b, bool special_table, bool wide_adjust, bool split_horizontal,
+                               const char* vane) {
         const auto field = [&](const char* value, const char** names, const uint8_t* bytes,
                                int size, int offset, int mask_offset, uint8_t mask) {
             if (value == nullptr) return;
@@ -195,7 +296,7 @@ struct HeatPumpProtocol {
             }
         }
         field(wanted.fan, FAN_MAP, FAN, 6, 11, 6, CONTROL_PACKET_1[3]);
-        field(vane_for_packet(wanted), VANE_MAP, VANE, 7, 12, 6, CONTROL_PACKET_1[4]);
+        field(vane, VANE_MAP, VANE, 7, 12, 6, CONTROL_PACKET_1[4]);
         if (wanted.wideVane != nullptr) {
             const char* setting = wide_vane_setting(wanted, current);
             const int index = setting != nullptr ? cn105_protocol::lookup_index(WIDEVANE_MAP, 8, setting) : -1;

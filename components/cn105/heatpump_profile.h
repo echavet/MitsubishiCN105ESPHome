@@ -1,5 +1,6 @@
 #pragma once
 #include "protocol_profile.h"
+#include "heat_cool_controller.h"
 #include "heatpump_profile_protocol.h"
 #include "esphome/core/preferences.h"
 
@@ -46,6 +47,8 @@ class HeatPumpProfile final : public Cn105ProtocolProfile {
     void restore_setpoints() override;
     void save_setpoints() override;
     void sanitize_setpoints() override;
+    void reset() override;
+    void reevaluate_heat_cool(bool direction_reply = false) override;
 
  private:
     void debug_functions(const uint8_t* packet, unsigned int length);
@@ -73,6 +76,18 @@ class HeatPumpProfile final : public Cn105ProtocolProfile {
 
     void setActionIfOperatingTo(climate::ClimateAction action);
     bool setActionFromAutoDirection();
+
+    cn105_protocol::HeatCoolController heat_cool_;
+    bool heat_cool_queued_ = false;  // wantedSettings holds a mode and setpoint band control queued on its own
+    bool heat_cool_request_queued_ = false;  // ... or one a HEAT_COOL request from Home Assistant queued
+    bool settings_carry_temperature_ = true;  // the settings reply being applied has a setpoint of its own
+    bool setting_written_ = false;            // a packet with power, mode or setpoint has been written
+    uint32_t setting_written_ms_ = 0;
+    bool managesHeatCool() const;
+    void requestHeatCool(bool switch_on);
+    bool queueHeatCoolCommand(bool user_command, bool direction_reply, bool switch_on = false);
+    void orderHeatCoolBand();
+    void releaseHeatCool(const heatpumpSettings& settings);
 };
 
 }  // namespace esphome::cn105

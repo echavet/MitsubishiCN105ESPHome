@@ -359,6 +359,52 @@ climate:
       horizontal_vane_mode: ["←←", "←", "|", "→", "→→", SWING]
 ```
 
+With `supports.dual_setpoint: true`, opt into `supports.auto_band_control: true`
+on heads where AUTO_HEAT and AUTO_COOL identify the actual direction. The option is
+experimental and defaults to false. Some models use the AUTO byte for engagement
+instead of direction
+([captures](https://github.com/MitsubishiCN105ESPHome/MitsubishiCN105ESPHome/issues/768)).
+
+In HEAT_COOL, the head stays in hardware AUTO inside the band and targets the heating
+or cooling edge. Before the first direction, or after direction reports stop for at
+least one minute and three poll intervals, it uses the midpoint. After a reboot or
+reconnect it keeps the mode and setpoint the head reports until the first direction
+report of the new session, for at most that same interval. At 0.5 °C beyond an edge it
+can switch to explicit HEAT or COOL. After the room recovers it returns to AUTO
+following a 10-minute minimum dwell. Editing the band can release the dwell early.
+
+The remote stays in charge. The commands band control sends on its own carry a mode
+and a setpoint, never power, so a head that was switched off stays off. They repeat
+the vane the head reports, so a vane chosen with the remote is kept. Only selecting
+`heat_cool` in Home Assistant switches it on. The head confirms a command by reporting the
+requested mode and setpoint together. If the remote changes either one before
+confirmation, a reply that mixes the old and requested settings ends band control
+immediately. For example, after a switch from AUTO at 21 °C to COOL at 23 °C,
+both AUTO at 23 °C and COOL at 21 °C hand control back to the head. Home Assistant
+shows the reported mode (`heat`, `cool`, `auto`, `dry`, `fan_only` or `off`).
+Select `heat_cool` in Home Assistant to resume. `HEAT_COOL` has
+to be in `supports.mode` for that. It is by default, and a list of your own like the
+one above needs it added. If a HEAT, COOL or DRY setpoint from the remote left the
+band with crossed edges, they are put back in order at that point.
+
+Band control sends each command once. The remote can restore the exact previous
+mode and setpoint, which looks the same as a lost command. If a settings reply
+still shows that pair after at least 10 seconds and three poll intervals, band
+control stops and follows the head. The same deadline applies when the head reports
+the requested mode without a setpoint. A head that reports a different setpoint
+because a band edge is outside its accepted range also takes control, so keep the
+band within the range your model accepts in AUTO, HEAT and COOL. `debounce_delay`
+applies to commands chosen in Home Assistant.
+
+Band control sees the remote only in the settings replies. A change made with the
+remote between the last settings reply before one of these commands and the reply
+that confirms the command can be overwritten by it. After a reboot with
+`restore_setpoints`, or a reconnect, band control continues only from a mode and
+setpoint it could have set for the band: AUTO at an edge or the midpoint, HEAT at the
+low edge, COOL at the high edge. Anything else was chosen with the remote in the
+meantime and is kept, as above. A remote choice that happens to be one of those
+cannot be told apart.
+
 #### Lossnay example
 
 Lossnay ventilation units can use the same component with the explicit `lossnay: true` option. Heat Recovery is exposed as `heat`, Bypass as `fan_only`, and Automatic as `auto`. Lossnay does not have a target temperature, swing, vane, compressor, or auxiliary-control packet. ESPHome climate entities always expose a target temperature; their traits cannot disable it. Any target-temperature control shown in Home Assistant has no effect on Lossnay and its commands are ignored.

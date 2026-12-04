@@ -306,6 +306,12 @@ struct DualBand {
     float high;
 };
 
+/// The edges of a band in order. They cross when a HEAT, COOL or DRY setpoint
+/// replaced one edge beyond the other, which the remote can do.
+inline DualBand ordered_band(float low, float high) {
+    return low > high ? DualBand{high, low} : DualBand{low, high};
+}
+
 /// Band after a settings packet while the climate is OFF or FAN_ONLY.
 /// A defined band is kept: it waits for the next HEAT_COOL, and the unit's single
 /// setpoint is whatever it last ran (in HEAT_COOL usually one band edge), so it says
