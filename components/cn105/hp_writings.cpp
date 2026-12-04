@@ -205,10 +205,13 @@ void CN105Climate::publishWantedRunStatesStateToHA() {
 
 void CN105Climate::sendWantedSettingsDelegate() {
     // Too old to still reflect what the user wants (link was down for a while): drop it.
+    // The age is counted from the end of the debounce: checkPendingWantedSettings() only sends
+    // after debounce_delay_, so a long debounce must not count as time spent queued.
     // The next poll resyncs the UI because currentSettings is reset on every new session.
     if (cn105_protocol::is_wanted_settings_expired(static_cast<uint32_t>(this->wantedSettings.lastChange),
-                                                   CUSTOM_MILLIS, WANTED_SETTINGS_MAX_AGE_MS)) {
-        ESP_LOGW(TAG, "Dropping wantedSettings queued for more than %u ms", (unsigned) WANTED_SETTINGS_MAX_AGE_MS);
+                                                   CUSTOM_MILLIS, WANTED_SETTINGS_MAX_AGE_MS + this->debounce_delay_)) {
+        ESP_LOGW(TAG, "Dropping wantedSettings queued for more than %u ms (+ %u ms debounce)",
+                 (unsigned) WANTED_SETTINGS_MAX_AGE_MS, (unsigned) this->debounce_delay_);
         this->wantedSettings.resetSettings();
         this->bus_gate_.release();     // sendWantedSettings() claimed it before calling us
         this->publish_state();
@@ -472,14 +475,28 @@ void CN105Climate::handleHeatpumpAck() {
 }
 
 void CN105Climate::sendSecondFunctionsPacket() {
+    // Claim the bus now and hold it through the gap, so no poll or settings write can start in it.
     if (!this->bus_gate_.begin(cn105::BusRequestKind::SET_FUNCTIONS_PART2, cn105::BusExpectedResponse::ACK, CUSTOM_MILLIS)) {
         ESP_LOGW(TAG, "setFunctions part 2 not sent: another request is waiting for its reply, re-reading functions");
         this->isGetFunctions_ = true;
         return;
     }
-    ESP_LOGD(TAG, "sending a setFunctions packet part 2");
-    if (!this->writePacket(this->functions_second_packet_, PACKET_LEN)) {
-        // Part 1 was already acknowledged: the unit may hold a half-applied write. Re-read it.
-        this->isGetFunctions_ = true;
-    }
+    // Let the line go idle after the part 1 ACK before writing (same gap as the poll cycle,
+    // see RequestScheduler::RESPONSE_GAP_MS): a unit can miss a write that follows its ACK at once.
+    static const char* const kFunctionsPart2Timer = "functions_part2";
+    this->set_timeout(kFunctionsPart2Timer, RequestScheduler::RESPONSE_GAP_MS, [this]() {
+        // A reconnect during the gap released the claim (disconnectUART): the session this
+        // part 1 belonged to is gone, and part 2 must not reach a unit that never saw part 1.
+        if (!this->isHeatpumpConnected() ||
+            this->bus_gate_.outstanding_kind() != cn105::BusRequestKind::SET_FUNCTIONS_PART2) {
+            ESP_LOGW(TAG, "setFunctions part 2 dropped: link was reset after part 1, re-reading functions");
+            this->isGetFunctions_ = true;
+            return;
+        }
+        ESP_LOGD(TAG, "sending a setFunctions packet part 2");
+        if (!this->writePacket(this->functions_second_packet_, PACKET_LEN)) {
+            // Part 1 was already acknowledged: the unit may hold a half-applied write. Re-read it.
+            this->isGetFunctions_ = true;
+        }
+    });
 }
