@@ -378,6 +378,16 @@ climate:
 > [!TIP]
 > An `update_interval` between 1s and 4s is recommended, because the underlying process divides this into three separate requests which need time to complete. If some updates get "missed" from your heatpump, consider making this interval longer.
 
+#### When the heat pump link is down
+
+Changes you make while the CN105 link is down or reconnecting are handled as follows. Some of this differs from earlier versions, which kept a failed write as a raw packet and sent it again a few seconds later.
+
+- **Climate changes (mode, temperature, fan, vane):** a change that could not be written stays queued and is sent as soon as the link is back. If it is still unsent after 30 seconds plus `debounce_delay`, it is dropped and a warning is logged, because it may no longer be what you want. The climate entity then shows what the unit reports after the next poll.
+- **Long `debounce_delay`:** the 30 seconds start after the debounce, so a long `debounce_delay` does not cause changes to be dropped on a healthy link.
+- **Air purifier, night mode, circulator, airflow control:** these stay queued and are not dropped by age. They are sent when the link is back.
+- **Remote temperature:** it is retried until it has been sent. The keep-alive and the timeout fallback described above still apply.
+- **Hardware settings (function codes):** if writing part 1 or part 2 fails, or the unit does not acknowledge it, the write is **not repeated**. The component reads the function settings again so that the entities show what the unit actually holds. This avoids rewriting installer settings blindly after a reconnect, and a half-applied write is visible after the re-read. If a change did not stick, set it again.
+
 #### Logger granularity
 
 This firmware supports detailed log granularity for troubleshooting. Below is the full list of logger components and recommended defaults.
