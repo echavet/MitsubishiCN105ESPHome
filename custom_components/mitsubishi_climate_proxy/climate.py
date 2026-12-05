@@ -19,12 +19,13 @@ try:
     from homeassistant.components.climate import HVACAction
 except ImportError:  # pragma: no cover
     from homeassistant.components.climate.const import HVACAction
+from homeassistant.components.climate.const import DEFAULT_MAX_TEMP, DEFAULT_MIN_TEMP
 from homeassistant.const import (
     CONF_NAME,
     CONF_SOURCE,
-    UnitOfTemperature,
     STATE_UNAVAILABLE,
     STATE_UNKNOWN,
+    UnitOfTemperature,
 )
 import homeassistant.helpers.config_validation as cv
 from homeassistant.core import Event, HomeAssistant, callback
@@ -32,6 +33,22 @@ from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.typing import ConfigType, DiscoveryInfoType
+
+# HA 2026.11 renamed the climate temperature properties.
+_HAS_NATIVE_TEMPERATURE = hasattr(ClimateEntity, "native_temperature_unit")
+if _HAS_NATIVE_TEMPERATURE:
+    from homeassistant.components.climate.const import DATA_COMPONENT
+else:
+    from homeassistant.components.climate import DATA_COMPONENT
+
+try:
+    from homeassistant.util.unit_conversion import TemperatureDeltaConverter
+except ImportError:  # Core older than TemperatureDeltaConverter
+    from homeassistant.util.unit_conversion import TemperatureConverter
+
+    _convert_temperature_step = TemperatureConverter.convert_interval
+else:
+    _convert_temperature_step = TemperatureDeltaConverter.convert
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -175,7 +192,7 @@ class MitsubishiHybridClimate(ClimateEntity, RestoreEntity):
 
     Wraps an ESPHome CN105 climate entity to provide:
     - Adaptive single/dual setpoint based on current HVAC mode
-    - Fahrenheit normalisation (avoids double F→C conversion)
+    - Setpoints and increments in Home Assistant's configured temperature unit
     - Independent horizontal swing via HA 2024.12+ swing_horizontal_mode
     """
 
@@ -456,82 +473,46 @@ class MitsubishiHybridClimate(ClimateEntity, RestoreEntity):
         return ClimateEntityFeature(features)
 
     # ════════════════════════════════════════════════════════════════
-    # Temperature normalisation (F ↔ C)
-    # ════════════════════════════════════════════════════════════════
-
-    @property
-    def _source_unit(self) -> str:
-        """Return the temperature unit used by HA for climate state attributes.
-
-        Climate entities in HA do NOT expose 'unit_of_measurement' in their
-        state attributes (unlike sensor entities).  Instead, HA converts all
-        climate temperature values to match the user's configured unit system
-        before storing them in the state object.
-
-        Therefore the reliable way to know what unit the source values are in
-        is to read the HA instance's unit system.
-        """
-        return self.hass.config.units.temperature_unit
-
-    def _normalize_temp(self, val: Optional[float]) -> Optional[float]:
-        """Convert a source temperature to °C if the source advertises °F.
-
-        When fahrenheit_compatibility is active on the ESPHome side, the source
-        climate entity already exposes values in Fahrenheit.  If we forward that
-        unit to HA unchanged, HA applies a *second* F→display conversion,
-        resulting in values ~2.26× too high (e.g. 69 °F → 156 °F).
-        By normalising everything to Celsius here we break that double-
-        conversion loop without affecting Celsius-only setups.
-        """
-        if val is None:
-            return None
-        if self._source_unit == UnitOfTemperature.FAHRENHEIT:
-            return (val - 32.0) * 5.0 / 9.0
-        return val
-
-    def _denormalize_temp(self, val: Optional[float]) -> Optional[float]:
-        """Convert a Celsius setpoint back to °F before forwarding to the source.
-
-        HA sends setpoints in the unit declared by temperature_unit (always °C
-        for this proxy).  When the source entity expects °F we must convert back.
-        """
-        if val is None:
-            return None
-        if self._source_unit == UnitOfTemperature.FAHRENHEIT:
-            return val * 9.0 / 5.0 + 32.0
-        return val
-
-    @property
-    def temperature_unit(self) -> str:
-        """Always report Celsius to prevent HA from applying a second conversion.
-
-        The proxy normalises all temperatures to °C internally via
-        _normalize_temp / _denormalize_temp, so HA must be told the unit is
-        always °C regardless of what the source entity advertises.
-        """
-        return UnitOfTemperature.CELSIUS
-
-    # ════════════════════════════════════════════════════════════════
     # Temperature properties
     # ════════════════════════════════════════════════════════════════
 
     @property
-    def current_temperature(self) -> Optional[float]:
-        """Return the current temperature normalised to °C."""
+    def native_temperature_unit(self) -> str:
+        """Source state values and climate service data use HA's configured unit."""
+        return self.hass.config.units.temperature_unit
+
+    @property
+    def target_temperature_step(self) -> Optional[float]:
+        """Convert the source's native increment to this proxy's native unit."""
+        if self._cst or not self.available:
+            return None
+        step = self._source_state.attributes.get("target_temp_step")
+        if step is None:
+            return None
+        # Core publishes target_temp_step verbatim, even when it converts the
+        # absolute temperatures in the same state to the configured unit.
+        source = self.hass.data[DATA_COMPONENT].get_entity(self._source_entity_id)
+        if source is None:
+            return None
+        unit = (
+            source.native_temperature_unit if _HAS_NATIVE_TEMPERATURE else source.temperature_unit
+        )
+        return _convert_temperature_step(step, unit, self.native_temperature_unit)
+
+    @property
+    def native_current_temperature(self) -> Optional[float]:
+        """Return the current temperature from the source state."""
         if self._source_state:
-            return self._normalize_temp(
-                self._source_state.attributes.get("current_temperature")
-            )
+            return self._source_state.attributes.get("current_temperature")
         return None
 
     @property
-    def target_temperature(self) -> Optional[float]:
-        """Return the temperature we try to reach, normalised to °C."""
+    def native_target_temperature(self) -> Optional[float]:
+        """Return the temperature we try to reach."""
         # coordinator single-target -> the displayed target is the room's single
         # comfort target helper (NOT the firmware 'temperature', which is None while idling).
         if self._cst:
-            val = self._helper_float(self._target_helper)
-            return self._normalize_temp(val) if val is not None else None
+            return self._helper_float(self._target_helper)
 
         if not self._source_state:
             return None
@@ -539,7 +520,7 @@ class MitsubishiHybridClimate(ClimateEntity, RestoreEntity):
         # Try to get direct attribute first
         val = self._source_state.attributes.get("temperature")
         if val is not None:
-            return self._normalize_temp(val)
+            return val
 
         # Derive a single target only for a source that supports ranges.
         if not self._source_supports_range:
@@ -548,36 +529,39 @@ class MitsubishiHybridClimate(ClimateEntity, RestoreEntity):
         high = self._source_state.attributes.get("target_temp_high")
 
         if self.hvac_mode == HVACMode.HEAT:
-            return self._normalize_temp(low if low is not None else high)
+            return low if low is not None else high
         elif self.hvac_mode == HVACMode.COOL:
-            return self._normalize_temp(high if high is not None else low)
+            return high if high is not None else low
         elif self.hvac_mode == HVACMode.DRY:
             # Mode DRY uses cooling logic (high setpoint or single)
-            return self._normalize_temp(high if high is not None else low)
+            return high if high is not None else low
         elif self.hvac_mode == HVACMode.AUTO:
             if low is not None and high is not None:
-                return self._normalize_temp((low + high) / 2.0)
-            return self._normalize_temp(low if low is not None else high)
+                return (low + high) / 2.0
+            return low if low is not None else high
 
         return None
 
     @property
-    def target_temperature_high(self) -> Optional[float]:
-        """Return the highbound target temperature, normalised to °C."""
+    def native_target_temperature_high(self) -> Optional[float]:
+        """Return the high target temperature from the source state."""
         if self._source_state:
-            return self._normalize_temp(
-                self._source_state.attributes.get("target_temp_high")
-            )
+            return self._source_state.attributes.get("target_temp_high")
         return None
 
     @property
-    def target_temperature_low(self) -> Optional[float]:
-        """Return the lowbound target temperature, normalised to °C."""
+    def native_target_temperature_low(self) -> Optional[float]:
+        """Return the low target temperature from the source state."""
         if self._source_state:
-            return self._normalize_temp(
-                self._source_state.attributes.get("target_temp_low")
-            )
+            return self._source_state.attributes.get("target_temp_low")
         return None
+
+    if not _HAS_NATIVE_TEMPERATURE:
+        temperature_unit = native_temperature_unit
+        current_temperature = native_current_temperature
+        target_temperature = native_target_temperature
+        target_temperature_high = native_target_temperature_high
+        target_temperature_low = native_target_temperature_low
 
     # ════════════════════════════════════════════════════════════════
     # HVAC mode
@@ -737,11 +721,10 @@ class MitsubishiHybridClimate(ClimateEntity, RestoreEntity):
         # a direct write). The coordinator reaches this target by heating or cooling. Then
         # ensure the room participates and fire the recompute event.
         if self._cst:
-            t_c = kwargs.get("temperature")
-            if t_c is None:
+            target = kwargs.get("temperature")
+            if target is None:
                 return
-            # HA sends °C (our declared unit); convert to °F integer for the helper.
-            t = round(self._denormalize_temp(t_c))
+            t = round(target)
             await self.hass.services.async_call(
                 "input_number", "set_value",
                 {"entity_id": self._target_helper, "value": t}, blocking=True,
@@ -765,21 +748,12 @@ class MitsubishiHybridClimate(ClimateEntity, RestoreEntity):
                 raise ServiceValidationError(
                     f"{self._source_entity_id} does not support a target temperature range"
                 )
-            # Direct dual control — HA sends values in °C (our declared unit),
-            # convert back to source unit before forwarding.
             if "target_temp_low" in kwargs:
-                service_data["target_temp_low"] = self._denormalize_temp(
-                    kwargs["target_temp_low"]
-                )
+                service_data["target_temp_low"] = kwargs["target_temp_low"]
             if "target_temp_high" in kwargs:
-                service_data["target_temp_high"] = self._denormalize_temp(
-                    kwargs["target_temp_high"]
-                )
+                service_data["target_temp_high"] = kwargs["target_temp_high"]
         elif "temperature" in kwargs:
-            # HA sends the setpoint in °C (our declared unit); convert to source unit.
-            t = self._denormalize_temp(kwargs["temperature"])
-            # curr_high / curr_low are already in source unit (raw attributes),
-            # so comparisons are safe in the same unit.
+            t = kwargs["temperature"]
             raw_high = self._source_state.attributes.get("target_temp_high") if self._source_state else None
             raw_low = self._source_state.attributes.get("target_temp_low") if self._source_state else None
 
@@ -792,7 +766,7 @@ class MitsubishiHybridClimate(ClimateEntity, RestoreEntity):
                 curr_high = raw_high
                 if curr_high is None:
                     # Fallback if unknown, usually safe to assume a delta or max
-                    curr_high = self._denormalize_temp(self.max_temp)
+                    curr_high = self.max_temp
 
                 # Ensure high >= low
                 if t > curr_high:
@@ -805,7 +779,7 @@ class MitsubishiHybridClimate(ClimateEntity, RestoreEntity):
                 # Get current low to ensure we send a complete pair
                 curr_low = raw_low
                 if curr_low is None:
-                    curr_low = self._denormalize_temp(self.min_temp)
+                    curr_low = self.min_temp
 
                 # Ensure low <= high
                 if t < curr_low:
@@ -819,7 +793,7 @@ class MitsubishiHybridClimate(ClimateEntity, RestoreEntity):
                 # Get current low to ensure we send a complete pair
                 curr_low = raw_low
                 if curr_low is None:
-                    curr_low = self._denormalize_temp(self.min_temp)
+                    curr_low = self.min_temp
 
                 # Ensure low <= high to keep consistency
                 if t < curr_low:
@@ -828,11 +802,11 @@ class MitsubishiHybridClimate(ClimateEntity, RestoreEntity):
                     service_data["target_temp_low"] = curr_low
 
             elif mode == HVACMode.AUTO:
-                # Move range, keeping spread — work in source unit (raw)
+                # Move range, keeping spread
                 curr_low = raw_low
                 curr_high = raw_high
 
-                # Default spread if unknown (2° in source unit)
+                # Default spread if unknown (2° in the configured unit)
                 if curr_low is None:
                     curr_low = t - 2
                 if curr_high is None:
@@ -1059,22 +1033,20 @@ class MitsubishiHybridClimate(ClimateEntity, RestoreEntity):
 
     # ════════════════════════════════════════════════════════════════
     # Temperature bounds
+    # The defaults are converted on each read. Core caches its own
+    # conversion, which goes stale when the unit system changes.
     # ════════════════════════════════════════════════════════════════
 
     @property
     def min_temp(self) -> float:
-        """Return the minimum temperature, normalised to °C."""
-        if self._source_state:
-            return self._normalize_temp(
-                self._source_state.attributes.get("min_temp", 7)
-            )
-        return 7
+        """Return the source limit, or HA's default in this proxy's unit."""
+        if self._source_state and "min_temp" in self._source_state.attributes:
+            return self._source_state.attributes["min_temp"]
+        return self.hass.config.units.temperature(DEFAULT_MIN_TEMP, UnitOfTemperature.CELSIUS)
 
     @property
     def max_temp(self) -> float:
-        """Return the maximum temperature, normalised to °C."""
-        if self._source_state:
-            return self._normalize_temp(
-                self._source_state.attributes.get("max_temp", 35)
-            )
-        return 35
+        """Return the source limit, or HA's default in this proxy's unit."""
+        if self._source_state and "max_temp" in self._source_state.attributes:
+            return self._source_state.attributes["max_temp"]
+        return self.hass.config.units.temperature(DEFAULT_MAX_TEMP, UnitOfTemperature.CELSIUS)

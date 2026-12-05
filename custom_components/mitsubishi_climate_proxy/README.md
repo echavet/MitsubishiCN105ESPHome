@@ -212,13 +212,13 @@ This component uses the **Proxy Pattern**. It mirrors the state of your real ESP
 
 ### Fahrenheit Compatibility
 
-If you use `fahrenheit_compatibility: "standard"` in your ESPHome YAML, the source climate entity
-already exposes all temperatures in **°F**. Without correction, Home Assistant would apply a
-*second* °F conversion on top, resulting in values ~2.26× too high (e.g. 69 °F → 156 °F).
+The proxy reads source temperatures and forwards setpoints in Home Assistant's configured unit.
+Home Assistant converts between that unit and the ESPHome climate's native unit. The proxy also
+converts the source's target temperature increment to the configured unit. For example, a 0.5 °C
+increment becomes 0.9 °F on a Fahrenheit installation.
 
-The proxy automatically detects the source unit and normalises all values to **°C** internally,
-so Home Assistant always receives and sends Celsius regardless of the source's unit setting.
-**No extra configuration is required** — the fix is transparent.
+CI tests the proxy on Core 2026.11.0. The temperature tests, adapted to the previous climate API,
+were also run by hand on Core 2024.12.0 and 2026.10.4.
 
 ### Maintenance & Stability
 This component is designed as a **"Thin Wrapper"**.
