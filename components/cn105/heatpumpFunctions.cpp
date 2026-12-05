@@ -23,6 +23,8 @@ bool CN105Climate::setFunctions(heatpumpFunctions const& functions) {
         return false;
     }
 
+    this->captureStateBeforeFunctions();
+
     packet1[21] = checkSum(packet1, 21);
     this->functions_second_packet_[21] = checkSum(this->functions_second_packet_, 21);
 
@@ -42,4 +44,40 @@ bool CN105Climate::setFunctions(heatpumpFunctions const& functions) {
     }
 
     return true;
+}
+
+// The save/restore decisions live in cn105::FunctionsSnapshot (functions_restore.h).
+// These wrappers supply the clock and apply the outcome to the wanted settings.
+
+void CN105Climate::discardFunctionsSnapshot() {
+    this->functions_snapshot_.discard();
+}
+
+void CN105Climate::captureStateBeforeFunctions() {
+    if (this->functions_snapshot_.capture(this->currentSettings, CUSTOM_MILLIS)) {
+        ESP_LOGD(LOG_FUNCTIONS_TAG, "Saved unit power state before functions access (power=%s)",
+            this->functions_snapshot_.saved().power);
+    }
+}
+
+void CN105Climate::openFunctionsRestoreWindow() {
+    // The power-off can only be seen in a 0x02 reply, which arrives once per poll cycle:
+    // leave room for one full update interval on top of the base window.
+    this->functions_snapshot_.open_window(CUSTOM_MILLIS, this->update_interval_ + FUNCTIONS_RESTORE_WINDOW_MS);
+}
+
+// Called with every settings reply (0x02), before it is applied.
+void CN105Climate::restoreStateAfterFunctions(const heatpumpSettings& received) {
+    const auto restore = this->functions_snapshot_.on_settings(received, this->wantedSettings.hasChanged, CUSTOM_MILLIS);
+    if (!restore.restore) {
+        return;
+    }
+    ESP_LOGW(LOG_FUNCTIONS_TAG, "Unit was powered off by the functions access, switching it back on");
+
+    // Power only: the access changes nothing else, so mode, setpoint, fan and vanes keep
+    // whatever the unit (or someone with the IR remote) has set since.
+    this->wantedSettings.power = restore.power;
+    this->wantedSettings.hasChanged = true;
+    this->wantedSettings.hasBeenSent = false;
+    this->wantedSettings.lastChange = CUSTOM_MILLIS;
 }
